@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — Routes</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="split">
+    <section class="panel" style="display:flex; flex-direction:column; min-height:0; overflow-y:auto">
+      <div class="row">
+        <h2 style="flex:1; margin:0">Routes</h2>
+        <button id="new-route" class="primary" title="Plan a route here (or with + Route on the chart)">+ Route</button>
+      </div>
+      <div id="routes"></div>
+      <h2>Waypoints</h2>
+      <div id="waypoints"></div>
+      <p class="hint">Place waypoints and plan routes on the <a href="/">chart</a>.
+        <a href="/api/export/gpx" download="logline.gpx">Export all as GPX</a> (for OpenCPN and other plotters).</p>
+    </section>
+    <section id="detail" class="panel detail"></section>
+  </main>
+  <script type="module" src="/static/routes.js"></script>
+</body>
+</html>

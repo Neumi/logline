@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — Settings · Data sources</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="split">
+    <section class="panel" style="display:flex; flex-direction:column; min-height:0">
+      <div class="row">
+        <h2 style="flex:1; margin:0">Data sources</h2>
+        <button id="add" class="primary">+ Add source</button>
+      </div>
+      <div id="list" class="source-list"></div>
+      <p class="hint">
+        Changes apply immediately and restart only the affected source.
+        Stored in <span class="mono">settings/sources.json</span> (previous versions in
+        <span class="mono">settings/history/</span>).
+        <a href="/api/sources/export.toml">Export as TOML</a>
+      </p>
+    </section>
+    <section id="detail" class="panel detail"></section>
+  </main>
+  <script type="module" src="/static/sources.js"></script>
+</body>
+</html>

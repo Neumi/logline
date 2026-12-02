@@ -1,0 +1,26 @@
+# Logline with a simulated boat: for development and trying it out.
+#   logline run -c config/simulator.toml   →   http://127.0.0.1:8080
+#
+# Sources and navigation settings are only seeded from here into a fresh data folder;
+# afterwards change them in the browser (Settings).
+
+boat = "sailboat"
+
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[storage]
+data_dir = "../data/simulator"
+
+[library]
+dir = "library"
+
+[user]
+name = "skipper"
+
+[[sources]]
+name = "nmea"
+kind = "sim-boat"
+parser = "nmea"
+options = { rate_hz = 1.0, lat = 54.5, lon = 10.25, speed_kn = 5.5 }

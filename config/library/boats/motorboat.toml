@@ -1,0 +1,35 @@
+# Logline boat setup: Motor cruiser (9 m)
+# Saved 2026-12-02T04:15:49.594015Z.
+# Edit by hand, share, or keep in git; the id is the file name.
+name = "Motor cruiser (9 m)"
+kind = "motor"
+hull = "motor"
+length = 9.0
+beam = 3.0
+draft = 0.9
+color = "#f2f2f2"
+mmsi = ""
+call_sign = ""
+notes = "Typical dimensions: set length, beam, draft and the offsets for your boat."
+
+[gnss_offset]
+forward = -4.0
+starboard = 0.0
+down = -1.5
+
+[transducer_offset]
+forward = 1.125
+starboard = 0.0
+down = 0.36000000000000004
+
+[channels]
+lat = "nmea.lat"
+lon = "nmea.lon"
+cog = "nmea.cog"
+sog = "nmea.sog"
+heading = "nmea.heading"
+stw = "nmea.stw"
+depth = "nmea.depth_below_transducer"
+wind_angle = "nmea.wind_angle"
+wind_speed = "nmea.wind_speed"
+water_temp = "nmea.water_temp"

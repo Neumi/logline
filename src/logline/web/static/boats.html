@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — Settings · Boat</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="split">
+    <section class="panel" style="display:flex; flex-direction:column; min-height:0; overflow-y:auto">
+      <div class="row">
+        <h2 style="flex:1; margin:0">Boats</h2>
+        <button id="add" class="primary">+ Boat</button>
+      </div>
+      <div id="list"></div>
+      <div class="row" id="files"></div>
+      <p class="hint">One TOML file per boat in <code id="lib-dir"></code>: share them, keep them in git.
+        <button id="reload" title="Read the folder again (after copying files in or a git pull)">Reload folder</button></p>
+      <div id="problems" class="error-box"></div>
+    </section>
+    <section id="detail" class="panel detail"></section>
+  </main>
+  <script type="module" src="/static/boats.js"></script>
+</body>
+</html>

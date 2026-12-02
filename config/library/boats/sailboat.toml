@@ -1,0 +1,35 @@
+# Logline boat setup: Sailing yacht (10 m)
+# Saved 2026-12-02T04:15:49.587202Z.
+# Edit by hand, share, or keep in git; the id is the file name.
+name = "Sailing yacht (10 m)"
+kind = "sail"
+hull = "monohull"
+length = 10.0
+beam = 3.4
+draft = 1.8
+color = "#f2f2f2"
+mmsi = ""
+call_sign = ""
+notes = "Typical dimensions: set length, beam, draft and the offsets for your boat."
+
+[gnss_offset]
+forward = -4.5
+starboard = 0.0
+down = -1.5
+
+[transducer_offset]
+forward = 1.25
+starboard = 0.0
+down = 0.6
+
+[channels]
+lat = "nmea.lat"
+lon = "nmea.lon"
+cog = "nmea.cog"
+sog = "nmea.sog"
+heading = "nmea.heading"
+stw = "nmea.stw"
+depth = "nmea.depth_below_transducer"
+wind_angle = "nmea.wind_angle"
+wind_speed = "nmea.wind_speed"
+water_temp = "nmea.water_temp"

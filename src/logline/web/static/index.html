@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — Chart</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/static/vendor/leaflet-geoman/leaflet-geoman.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/vendor/leaflet-geoman/leaflet-geoman.min.js"></script>
+</head>
+<body>
+  <main class="plotter">
+    <div class="chart-wrap">
+      <div id="map"></div>
+      <div id="toolbar" class="chart-toolbar">
+        <button id="t-follow" title="Keep the boat in view (F)">Follow</button>
+        <button id="t-ruler" title="Measure range and bearing: click two points (R)">Ruler</button>
+        <button id="t-wpt" title="Place a waypoint: click on the chart (W)">+ Waypoint</button>
+        <button id="t-route" title="Plan a route: click the points, then Finish (or double-click)">+ Route</button>
+        <button id="t-mob" class="danger" title="Man overboard: a waypoint at the boat's position, and go to it">MOB</button>
+        <button id="t-save-track" title="Save the live track of the last hours as a track">Save track</button>
+      </div>
+      <div id="tool-hint" class="tool-hint" hidden></div>
+      <div id="cursor" class="cursor-readout mono"></div>
+      <div id="alarms" class="alarms"></div>
+    </div>
+    <aside class="chart-side">
+      <div id="instruments" class="inst-grid"></div>
+      <div id="position" class="inst-pos mono"></div>
+      <div id="navbox" class="navbox"></div>
+    </aside>
+  </main>
+  <script type="module" src="/static/plotter.js"></script>
+</body>
+</html>

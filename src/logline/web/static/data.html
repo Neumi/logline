@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — History</title>
+  <link rel="stylesheet" href="/static/vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="data">
+    <aside class="panel data-side">
+      <input id="filter" type="search" placeholder="Filter channels…" autocomplete="off">
+      <p class="hint">Click a channel to add it to (or remove it from) the highlighted chart.</p>
+      <div id="catalog" class="catalog"></div>
+    </aside>
+
+    <section class="data-main">
+      <div class="toolbar data-toolbar">
+        <div class="group" id="presets">
+          <button data-min="5">5 min</button><button data-min="15">15 min</button><button data-min="60">1 h</button>
+          <button data-min="360">6 h</button><button data-min="1440">24 h</button><button data-min="10080">7 d</button>
+        </div>
+        <div class="group">
+          <input id="start" type="datetime-local" step="1" title="Start (UTC)">
+          <span class="muted">→</span>
+          <input id="end" type="datetime-local" step="1" title="End (UTC)">
+          <button id="apply">Show</button>
+          <span class="muted">UTC</span>
+        </div>
+        <span id="live-state" class="badge"></span>
+        <span class="spacer"></span>
+        <button id="add-chart">+ Chart</button>
+        <button id="copy-link" title="Copy a link to exactly this view">Copy link</button>
+      </div>
+      <p class="hint">Drag across a chart to zoom into that time range. Values are 1 s averages,
+        coarser for long ranges.</p>
+      <div id="charts" class="charts"></div>
+    </section>
+  </main>
+  <script type="module" src="/static/data.js"></script>
+</body>
+</html>

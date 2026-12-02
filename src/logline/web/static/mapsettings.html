@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — Settings · Map &amp; charts</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+</head>
+<body>
+  <main class="grid">
+    <section class="panel">
+      <h2>Chart display</h2>
+      <div class="form" id="nav-form">
+        <label>Seamarks</label><label><input id="ns-seamarks" type="checkbox"> OpenSeaMap seamarks over the background (online)</label>
+        <label>Track length</label><span><input id="ns-track" type="number" min="1" max="10080" step="1"> min</span>
+        <div class="help">How much of the boat's track the chart shows.</div>
+        <label>COG line</label><span><input id="ns-cogline" type="number" min="0" max="120" step="0.5"> min</span>
+        <div class="help">Length of the course line ahead of the boat: where it will be after this time.</div>
+        <label>Arrival radius</label><span><input id="ns-arrival" type="number" min="0.001" max="5" step="0.01"> nm</span>
+        <div class="help">A waypoint counts as reached inside this distance (or once it is passed); the route moves on to the next leg.</div>
+        <label>Shallow alarm</label><span><input id="ns-shallow" type="number" min="0" max="100" step="0.1"> m under the keel</span>
+        <label>Values valid for</label><span><input id="ns-maxage" type="number" min="0.5" step="0.5"> s</span>
+        <div class="help">Older position, depth or wind values count as missing.</div>
+        <span></span><div class="row"><button id="ns-save" class="primary">Save</button></div>
+      </div>
+
+      <h3>Nautical charts</h3>
+      <p class="hint">Put chart files into <code id="charts-dir"></code> (sub-folders are fine) and press
+        <b>Rescan</b>. Raster <b>MBTiles</b> are shown on the chart as layers. S-57 / S-63 ENC cells and
+        BSB/KAP files are recognised but not rendered yet: convert KAP to MBTiles (e.g. with GDAL) meanwhile.</p>
+      <div class="row"><button id="charts-rescan">Rescan</button></div>
+      <table>
+        <thead><tr><th>Chart</th><th>Format</th><th>Zoom</th><th>Status</th></tr></thead>
+        <tbody id="charts"></tbody>
+      </table>
+
+      <h3>Map background (raster, offline)</h3>
+      <p class="hint">XYZ tile folders in <code id="tiles-dir"></code><code>&lt;name&gt;</code>
+        (e.g. from QGIS: <b>Processing → Raster tools → Generate XYZ tiles (Directory)</b>) work without internet.</p>
+      <table>
+        <thead><tr><th>Tile set</th><th>Zoom</th><th>URL</th><th></th></tr></thead>
+        <tbody id="tiles"></tbody>
+      </table>
+      <p class="hint">Current map background: <code id="tile-url"></code></p>
+    </section>
+
+    <section class="panel">
+      <h2>Overlays and depth data</h2>
+      <h3>Map overlays (vector)</h3>
+      <p class="hint">Anchorages, marked areas, regatta courses, … In QGIS (or any GIS): right-click the layer →
+        <b>Export → Save Features As…</b>, format <b>GeoJSON</b>, CRS <b>EPSG:4326</b>. Then upload it here;
+        it appears on the chart. Shapefiles work too: select all their files at once (.shp, .dbf,
+        .prj, .cpg, .shx, .sbn, .sbx) or a .zip of them; WGS 84, ETRS89 or UTM.</p>
+      <div class="form">
+        <label>File</label><input id="ov-file" type="file" multiple accept=".geojson,.json,application/geo+json,.shp,.shx,.dbf,.prj,.cpg,.sbn,.sbx,.zip">
+        <label>Name</label><input id="ov-name" type="text" placeholder="e.g. Anchorages">
+        <label>Colour</label><input id="ov-color" type="color" value="#ff4fd8">
+      </div>
+      <div class="error-box" id="ov-errors"></div>
+      <div class="row"><button id="ov-upload" class="primary">Upload overlay</button></div>
+      <table>
+        <thead><tr><th></th><th>Overlay</th><th>Features</th><th>Show</th><th></th></tr></thead>
+        <tbody id="overlays"></tbody>
+      </table>
+
+      <h3>Bathymetry and image overlays (GeoTIFF)</h3>
+      <p class="hint">A depth grid, e.g. from a survey or your own soundings: one band with depth or
+        elevation (seafloor negative), CRS <b>WGS 84</b> or <b>WGS 84 / UTM</b>, uncompressed, Deflate
+        or LZW. In QGIS: right-click the raster → <b>Export → Save As…</b>, format GeoTIFF. It is
+        shown on the chart (depth colours with hillshade, depth contours with labels). Each part can be switched on and off below and in the map's layer menu.</p>
+      <p class="hint"><b>Image overlays</b>: aerial photos, scanned harbour plans or charts — RGB or RGBA,
+        greyscale or palette GeoTIFFs (8, 16 or 32 bit, or float: converted to 8 bit), same CRS and compressions (Deflate imports
+        fastest). They are placed on the chart as they are; transparent where the file has
+        an alpha band or its no-data value. Large files are reduced to about 4000 × 4000 pixels.</p>
+      <div class="form">
+        <label>File</label><input id="bt-file" type="file" accept=".tif,.tiff,image/tiff">
+        <label>Name</label><input id="bt-name" type="text" placeholder="e.g. Harbour approach">
+        <label>Import as</label><select id="bt-kind">
+          <option value="auto">automatic (colour or 8-bit grey: image; numbers: depth grid)</option>
+          <option value="depth">depth grid (bathymetry)</option>
+          <option value="image">image overlay (photo, harbour plan, chart)</option>
+        </select>
+      </div>
+      <div class="error-box" id="bt-errors"></div>
+      <div class="row"><button id="bt-upload" class="primary">Import</button><span class="hint" id="bt-busy"></span></div>
+      <div id="bathy"></div>
+      <h3>Download depth data (online)</h3>
+      <p class="hint">Open depth grids for an area you choose. <b>Draw area</b>, then drag a box on the
+        map (or type the corners), pick a source and cell size, <b>Download</b>. The server fetches it
+        (it needs internet, e.g. before you leave) and imports it as a depth grid above. Finer cells
+        mean larger files: on a slow link, start with a small area.</p>
+      <div class="dl-grid">
+        <div id="dl-map" class="dl-map"></div>
+        <div class="form">
+          <label>Source</label><select id="dl-source"></select>
+          <div class="help" id="dl-source-help"></div>
+          <label>Area</label>
+          <div class="row tight dl-area">
+            <button id="dl-draw" title="Then drag a box on the map">Draw area</button>
+            <span>N <input id="dl-n" type="number" step="any" min="-90" max="90"></span>
+            <span>S <input id="dl-s" type="number" step="any" min="-90" max="90"></span>
+            <span>W <input id="dl-w" type="number" step="any" min="-180" max="180"></span>
+            <span>E <input id="dl-e" type="number" step="any" min="-180" max="180"></span>
+          </div>
+          <div class="help">degrees, WGS 84; west and east negative for west of Greenwich</div>
+          <label>Cell size</label><select id="dl-cell"></select>
+          <div class="help" id="dl-estimate"></div>
+          <label>Name</label><input id="dl-name" type="text" placeholder="automatic (source and area)">
+          <span></span><div class="row"><button id="dl-start" class="primary">Download</button></div>
+        </div>
+      </div>
+      <div id="dl-jobs"></div>
+    </section>
+  </main>
+  <script type="module" src="/static/mapsettings.js"></script>
+</body>
+</html>

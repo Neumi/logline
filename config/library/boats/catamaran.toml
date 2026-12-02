@@ -1,0 +1,35 @@
+# Logline boat setup: Sailing catamaran (12 m)
+# Saved 2026-12-02T04:15:49.591639Z.
+# Edit by hand, share, or keep in git; the id is the file name.
+name = "Sailing catamaran (12 m)"
+kind = "sail"
+hull = "catamaran"
+length = 12.0
+beam = 6.6
+draft = 1.2
+color = "#f2f2f2"
+mmsi = ""
+call_sign = ""
+notes = "Typical dimensions: set length, beam, draft and the offsets for your boat."
+
+[gnss_offset]
+forward = -5.5
+starboard = 0.0
+down = -1.5
+
+[transducer_offset]
+forward = 1.5
+starboard = 0.0
+down = 0.48
+
+[channels]
+lat = "nmea.lat"
+lon = "nmea.lon"
+cog = "nmea.cog"
+sog = "nmea.sog"
+heading = "nmea.heading"
+stw = "nmea.stw"
+depth = "nmea.depth_below_transducer"
+wind_angle = "nmea.wind_angle"
+wind_speed = "nmea.wind_speed"
+water_temp = "nmea.water_temp"

@@ -1,0 +1,28 @@
+# Logline on board: NMEA 0183 from a Wi-Fi/Ethernet multiplexer (UDP broadcast on port
+# 10110, the usual default) and, if you have one, a USB-serial adapter.
+#   logline run -c config/boat.toml
+
+boat = "sailboat"
+
+[server]
+host = "0.0.0.0"  # reachable from phones and tablets on the boat's network
+port = 8080
+
+[storage]
+data_dir = "~/logline-data"
+
+[library]
+dir = "library"
+
+[[sources]]
+name = "nmea"
+kind = "udp"
+parser = "nmea"
+options = { port = 10110 }
+
+[[sources]]
+name = "serial"
+kind = "serial"
+parser = "nmea"
+enabled = false
+options = { port = "/dev/ttyUSB0", baudrate = 4800 }
