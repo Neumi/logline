@@ -9,5 +9,7 @@ dist/
 build/
 .DS_Store
 # runtime data (config files point their data_dir here)
-data/
+/data/
 config/data/
+# the built browser demo (demo/build.py)
+demo/_site/

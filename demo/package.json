@@ -1,0 +1,10 @@
+{
+  "name": "logline-demo",
+  "private": true,
+  "description": "The browser demo of Logline: no dependencies, no build step for the JavaScript",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

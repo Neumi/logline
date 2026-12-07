@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "logline"
 version = "0.1.0"
 description = "Chart plotter for hobby boaters: NMEA instruments, map, tracks, waypoints and routes"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
