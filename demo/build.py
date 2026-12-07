@@ -33,6 +33,7 @@ from logline.core.boats import DEFAULT_BOATS, BoatSetup, NavSettings
 from logline.core.mapdata import MapFeature, Track
 from logline.core.route import Route, Waypoint
 from logline.core.runtime import SOURCE_PALETTE
+from logline.core.seamarks import LINE_AREA_TYPES
 from logline.parsers.nmea import NmeaParser
 
 DEMO = Path(__file__).resolve().parent
@@ -98,6 +99,7 @@ def fixtures() -> dict[str, Any]:
             mode="json"
         ),
         "default_sources": [s.model_dump(mode="json") for s in sources if s.kind in DEMO_KINDS],
+        "seamark_line_area_types": sorted(LINE_AREA_TYPES),
     }
 
 
@@ -154,6 +156,11 @@ def build(out: Path, base: str = "", repo: str = "") -> Path:
     shutil.copytree(
         DEMO / "data", out / "demo" / "data", ignore=shutil.ignore_patterns("README.md", ".*")
     )
+    # the depth grids' map images are <img> / image overlay URLs, not fetch() calls: put
+    # them where the frontend asks for them (/api/bathy/<id>.png; "?v=…" is ignored)
+    for png in sorted((DEMO / "data" / "depth").glob("*.png")):
+        (out / "api" / "bathy").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(png, out / "api" / "bathy" / png.name)
     (out / ".nojekyll").write_text("")
     (out / "404.html").write_text(redirect_page(base + "/"), "utf-8")
     return out

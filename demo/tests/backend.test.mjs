@@ -209,3 +209,35 @@ test("runtime and API: the simulated boat, navigation, records", { skip: !haveFi
     rt.stop();
   }
 });
+
+test("depth grid and seamarks from demo/data answer like api/bathy.py and api/seamarks.py", async () => {
+  const { MapData } = await import("../backend/mapdata.js");
+  const data = new URL("../data/", import.meta.url);
+  if (!existsSync(new URL("depth/layers.json", data))) return; // no data fetched (demo/fetch_data.py)
+  const load = async (path) => {
+    const f = new URL(path, data);
+    if (!existsSync(f)) return null;
+    const b = readFileSync(f);
+    return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  };
+  const md = new MapData(load, ["fairway"]);
+  const [layer] = await md.layers();
+  assert.equal(layer.kind, "depth");
+  const [depth, name] = await md.depthAt(54.5, 10.25); // the simulator's loop: water
+  assert.ok(depth > 2 && depth < 40, `depth ${depth}`);
+  assert.equal(name, layer.name);
+  assert.ok((await md.depthAt(54.33, 10.13))[0] <= 0); // Kiel: land
+  assert.equal(await md.depthAt(60, 20), null); // outside the grid
+  const [marks, more] = await md.query(54.3, 10.0, 54.5, 10.3);
+  assert.ok(marks.length > 100 && !more);
+  assert.ok(marks.every((m) => m.lat >= 54.3 && m.lat <= 54.5 && m.type !== "fairway"));
+  const [few, cut] = await md.query(54.3, 10.0, 54.5, 10.3, 5);
+  assert.equal(few.length, 5);
+  assert.ok(cut);
+  const [majors] = await md.query(54.3, 9.8, 54.75, 10.75, 5000, true);
+  assert.ok(majors.length > 0 && majors.length < marks.length);
+  const hits = await md.search("kiel", [54.5, 10.25], 3);
+  assert.ok(hits.length > 0 && hits.every((m) => m.name.toLowerCase().includes("kiel")));
+  const [area] = await md.areas();
+  assert.ok((await md.shore(area.id)).coast.coordinates.length > 0);
+});

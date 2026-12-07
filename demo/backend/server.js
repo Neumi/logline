@@ -1,7 +1,8 @@
 // The demo's stand-in for the HTTP API (src/logline/api/*): the same paths and JSON
 // shapes, answered in the browser from the Runtime. What needs the real server (sonar,
 // chart and depth imports, downloads of seamarks and depth data, file uploads) answers
-// 501 with a short explanation.
+// 501 with a short explanation. Depth grids and seamarks come from the repository
+// (mapdata.js); a route may answer with a promise.
 import { distanceNm, isoformat, routeSummary } from "./route.js";
 import { HttpError } from "./runtime.js";
 import { validate, ValidationError } from "./schema.js";
@@ -36,16 +37,21 @@ export class Server {
         const m = req.path.match(r.re);
         if (!m) continue;
         const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-        return r.fn({ ...req, params });
+        const out = r.fn({ ...req, params });
+        return out instanceof Promise ? out.catch((e) => this.error(e)) : out;
       }
       return json({ detail: req.path.startsWith("/api/") ? NOT_IN_DEMO : "Not Found" }, req.path.startsWith("/api/") ? 501 : 404);
     } catch (e) {
-      if (e instanceof ValidationError) return json({ detail: e.detail }, 422);
-      if (e instanceof HttpError) return json({ detail: e.detail }, e.status);
-      if (e instanceof NotFound) return json({ detail: "not found" }, 404);
-      console.error(e);
-      return json({ detail: `${e.name}: ${e.message}` }, 500);
+      return this.error(e);
     }
+  }
+
+  error(e) {
+    if (e instanceof ValidationError) return json({ detail: e.detail }, 422);
+    if (e instanceof HttpError) return json({ detail: e.detail }, e.status);
+    if (e instanceof NotFound) return json({ detail: "not found" }, 404);
+    console.error(e);
+    return json({ detail: `${e.name}: ${e.message}` }, 500);
   }
 
   define() {
@@ -292,10 +298,89 @@ export class Server {
     this.on("GET", "/api/charts", () => json(charts()));
     this.on("POST", "/api/charts/rescan", () => json(charts()));
     this.on("GET", "/api/gis/tiles", () => json({ dir: "online (demo only)", sets: [{ name: "OpenStreetMap (online, demo only)", zooms: [0, 19], url: this.data.osmTileUrl }] }));
-    for (const path of ["/api/overlays", "/api/bathy", "/api/bathy/downloads", "/api/seamarks/areas", "/api/seamarks/downloads"]) this.on("GET", path, () => json([]));
+    for (const path of ["/api/overlays", "/api/bathy/downloads", "/api/seamarks/downloads"]) this.on("GET", path, () => json([]));
     this.on("GET", "/api/bathy/download/sources", () => json({ sources: [], max_cells: 0 }));
-    this.on("GET", "/api/seamarks", () => json({ areas: [], marks: [], more: false })); // the demo shows OpenSeaMap tiles instead
-    this.on("GET", "/api/seamarks/search", () => json([]));
+
+    // --- depth grids (api/bathy.py): from demo/data/depth; the switches are kept here ---
+    const md = this.data.mapdata;
+    const EDITABLE = ["name", "show_map", "show_3d", "opacity", "notes", "show_contours", "contour_labels", "contour_interval", "contours_3d"];
+    const layerOut = (l) => {
+      const { grid, grid_meta, ...out } = l; // eslint-disable-line no-unused-vars
+      return { ...out, ...(rt.store.get("bathy", {})[l.id] || {}) };
+    };
+    const layers = async () => (md ? (await md.layers()).map(layerOut) : []);
+    const layer = async (id) => {
+      const l = (await layers()).find((x) => x.id === id);
+      if (!l) throw new HttpError(404, "bathymetry layer not found");
+      return l;
+    };
+    const gz = (buf) => ({ status: 200, text: new TextDecoder().decode(buf), headers: { "Content-Type": "application/json" } });
+    this.on("GET", "/api/bathy", async () => json(await layers()));
+    this.on("GET", "/api/bathy/_merged", () => json({ state: "off" })); // one grid: shown as it is
+    this.on("GET", "/api/bathy/depth-at", async ({ query }) => {
+      const lat = Number(query.get("lat")), lon = Number(query.get("lon"));
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new HttpError(422, "lat, lon: numbers required");
+      const shown = await layers();
+      const grids = shown.filter((l) => l.kind === "depth").length;
+      if (!md) return json({ depth: null, layer: null, charted: false, grids: 0 });
+      let hit = await md.depthAt(lat, lon), charted = false;
+      const areas = await md.chartedDepth(lat, lon);
+      if ((!hit || hit[0] <= 0) && areas.hit) [hit, charted] = [areas.hit, true];
+      return json({ depth: hit ? hit[0] : null, layer: hit ? hit[1] : null, charted, grids: grids + areas.count });
+    });
+    this.on("PUT", "/api/bathy/:id", async ({ params, body: b }) => {
+      const old = await layer(params.id);
+      if (b?.id !== params.id) throw new HttpError(422, "the id cannot be changed");
+      const patch = Object.fromEntries(EDITABLE.filter((k) => b[k] !== undefined).map((k) => [k, b[k]]));
+      rt.store.set("bathy", { ...rt.store.get("bathy", {}), [params.id]: { ...(rt.store.get("bathy", {})[params.id] || {}), ...patch } });
+      return json({ ...old, ...patch });
+    });
+    this.on("DELETE", "/api/bathy/:id", () => {
+      throw new HttpError(501, "The demo's depth grid comes from the repository and cannot be deleted: switch it off instead.");
+    });
+    this.on("GET", "/api/bathy/:id/contours", async ({ params }) => {
+      await layer(params.id);
+      const buf = await md.raw(`depth/${params.id}.contours.json.gz`);
+      if (!buf) throw new HttpError(404, "no contours");
+      return gz(buf);
+    });
+    this.on("GET", "/api/bathy/:id/mesh", async ({ params }) => {
+      await layer(params.id);
+      const buf = await md.raw(`depth/${params.id}.mesh.json.gz`);
+      if (!buf) throw new HttpError(404, "no 3D mesh");
+      return gz(buf);
+    });
+
+    // --- seamarks and shorelines (api/seamarks.py): from demo/data/seamarks ---
+    const num = (query, k, lo, hi) => {
+      const v = Number(query.get(k));
+      if (query.get(k) === null || !Number.isFinite(v) || v < lo || v > hi) throw new HttpError(422, `${k}: a number from ${lo} to ${hi} required`);
+      return v;
+    };
+    this.on("GET", "/api/seamarks/areas", async () => json(md ? await md.areas() : []));
+    this.on("GET", "/api/seamarks/areas/:id/shore", async ({ params }) => {
+      if (!md || !(await md.areas()).some((a) => a.id === params.id)) throw new HttpError(404, "area not found");
+      const buf = await md.raw(`seamarks/${params.id}.shore.json.gz`);
+      if (!buf) throw new HttpError(404, "no shoreline for this area");
+      return gz(buf);
+    });
+    this.on("DELETE", "/api/seamarks/areas/:id", () => {
+      throw new HttpError(501, "The demo's seamarks come from the repository and cannot be deleted.");
+    });
+    this.on("GET", "/api/seamarks", async ({ query }) => {
+      const s = num(query, "south", -90, 90), w = num(query, "west", -180, 180), n = num(query, "north", -90, 90), e = num(query, "east", -180, 180);
+      const limit = query.get("limit") ? num(query, "limit", 1, 20000) : 5000;
+      if (!md) return json({ marks: [], more: false, areas: 0 });
+      const [marks, more] = await md.query(s, w, n, e, limit, query.get("major") === "true");
+      return json({ marks, more, areas: (await md.areas()).length });
+    });
+    this.on("GET", "/api/seamarks/search", async ({ query }) => {
+      const q = query.get("q") || "";
+      if (!q || q.length > 100) throw new HttpError(422, "q: 1 to 100 characters");
+      const boat = rt.nav.state.boat || {};
+      const near = boat.lat !== null && boat.lat !== undefined ? [boat.lat, boat.lon] : null;
+      return json(md ? await md.search(q, near, Number(query.get("limit") || 30)) : []);
+    });
   }
 }
 

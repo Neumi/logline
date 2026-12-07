@@ -16,7 +16,7 @@ This repository holds two things:
 | Where | `src/logline/`, `config/`, `tests/` | `demo/` |
 | Runs on | the boat's computer | GitHub Pages (or any static web host) |
 | Data | your instruments: serial, TCP, UDP, files, gpsd, Signal K, sonar | a simulated boat off Kiel; optionally one device on a serial port via Web Serial |
-| Charts | offline only: chart files, tile sets, depth data on the boat's disk | online OpenStreetMap / OpenSeaMap tiles; optional free charts from `demo/data/` |
+| Charts | offline only: chart files, tile sets, depth data on the boat's disk | Kiel Bay from the repository: GMRT depth grid, OpenStreetMap seamarks and shoreline; optional free charts from `demo/data/` |
 | Keeps | history (SQLite), raw logs for replays, versioned records | settings and records in your browser's `localStorage`, history only for the open page |
 | For | use on board | trying Logline out without installing anything |
 
@@ -43,7 +43,9 @@ demo/                       the browser demo
   build.py  serve.py          build the static site / serve it locally
   backend/                    the server's job, in the browser: simulator, NMEA and AIS,
                               navigation, storage, Web Serial; shim.js connects the frontend
-  data/                       charts for the demo (empty; licences in data/README.md)
+  fetch_data.py               downloads the demo's depth grid and seamarks (run by hand)
+  data/                       Kiel Bay: depth/ (GMRT, CC BY 4.0), seamarks/ (OSM, ODbL);
+                              charts/ (empty); licences next to the files
   tests/                      node --test
 .github/workflows/
   demo-pages.yml              builds the demo and publishes it on GitHub Pages
@@ -88,4 +90,4 @@ can and cannot do, Web Serial, charts and publishing.
 Logline is under the [MIT licence](LICENSE), © The Logline contributors. Included
 libraries and map data have licences of their own: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Map data © OpenStreetMap
-contributors (ODbL), seamarks © OpenSeaMap contributors.
+contributors (ODbL), depth data GMRT (CC BY 4.0).

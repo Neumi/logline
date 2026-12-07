@@ -17,7 +17,8 @@ copies it, and every page loads `backend/shim.js` first, which:
 - answers the frontend's `fetch("/api/…")` calls (`backend/server.js`, same paths and
   JSON as the server) and its live WebSocket (`/ws/live`),
 - makes the download links (GPX, TOML, GeoJSON) in the browser,
-- shows OpenStreetMap tiles as the background and OpenSeaMap seamarks on top,
+- serves the depth grid and the seamarks of Kiel Bay from the repository
+  (`backend/mapdata.js`, see below), and OpenStreetMap tiles as a background if chosen,
 - adds a banner: what this is, **Choose serial port**, **Reset demo**.
 
 Input is checked against the JSON schemas of the server's own pydantic models
@@ -33,6 +34,7 @@ server accepts.
 | `backend/store.js` | `storage/records.py`, settings (in `localStorage`) |
 | `backend/runtime.js`, `backend/server.js` | `core/runtime.py`, `api/*.py` |
 | `backend/webserial.js` | `sources/serial.py`, through the Web Serial API |
+| `backend/mapdata.js` | `api/bathy.py`, `core/chartdepth.py`, `api/seamarks.py`, `core/seamarks.py` (read only, from `data/`) |
 
 ### What the demo keeps
 
@@ -61,9 +63,9 @@ and Safari have no Web Serial; the simulated boat works everywhere.
 ### Not in the demo
 
 These need the server and answer "Not available in the browser demo": the sonar
-(Open Echo), network sources (TCP, UDP, gpsd, Signal K), chart files, depth data
-(GeoTIFF import and downloads), seamark downloads, GIS overlays, value checks,
-cleaning saved tracks, replays.
+(Open Echo), network sources (TCP, UDP, gpsd, Signal K), chart files, importing and
+downloading depth data and seamarks (the demo has those of Kiel Bay, see below), GIS
+overlays, value checks, cleaning saved tracks, replays.
 
 ## Build and run
 
@@ -100,19 +102,40 @@ changes the frontend or the demo, and publishes it. Once, in the repository: Set
 Pages → Source: **GitHub Actions**. The site is then at
 `https://<owner>.github.io/<repository>/`.
 
-## Charts from the repository
+## Map data from the repository
 
-The demo shows no chart files unless they are in `demo/data/` (see
-[data/README.md](data/README.md)): XYZ tiles in `data/charts/<id>/{z}/{x}/{y}.png`,
-listed in `data/charts.json` with their licence. Only add charts you may
-redistribute.
+Like the server after its downloads under Settings → Map & charts, the demo shows for
+Kiel Bay (54.30–54.75° N, 9.80–10.75° E, around the simulated boat):
+
+- the **GMRT depth grid** (~35 m cells): depth colours with hillshade, contours, 3D
+  seafloor, the depth under the cursor — `data/depth/`, CC BY 4.0,
+- **seamarks** (buoys, beacons, lights with sectors, harbours …) and the **shoreline**
+  with inland water, piers and fairways from OpenStreetMap — `data/seamarks/`, ODbL.
+
+They were downloaded once with
+
+```bash
+python demo/fetch_data.py
+```
+
+which uses the server's own download and import code (`core/depthdownload.py`,
+`api/bathy.py`, `api/seamarks.py`, `core/shore.py`) and writes what the server would
+keep: the map image, contours, mesh, a thinned depth grid, the marks and the shoreline,
+gzipped (2 MB in all). Run it again to refresh the data, or with `--area` for another
+area. The depth grid's switches (on the map, contours, 3D, opacity) are kept in the
+browser; its contours stay at the interval they were made with.
+
+Charts: the demo shows chart files only if they are in `data/charts/` (see
+[data/README.md](data/README.md)): XYZ tiles, listed in `data/charts.json` with their
+licence. Only add charts you may redistribute.
 
 ## Licences and map data
 
-The demo's code is MIT like the rest of Logline. The background map comes from the
-OpenStreetMap tile servers (© OpenStreetMap contributors, ODbL) and the seamarks from
-OpenSeaMap (© OpenSeaMap contributors), loaded by the visitor's browser with their
-attribution on the map. OpenStreetMap's tiles are for light use under the
-[tile usage policy](https://operations.osmfoundation.org/policies/tiles/): fine for a
-small demo; for heavy traffic change `OSM_URL` in `backend/shim.js` to a tile provider
-meant for it. See `THIRD_PARTY_NOTICES.md` in the repository root.
+The demo's code is MIT like the rest of Logline. The data in `data/` has licences of its
+own, next to the files: the depth grid is GMRT (CC BY 4.0, credited on the map as
+"depth GMRT"), the seamarks and shoreline are an OpenStreetMap extract (ODbL,
+"© OpenStreetMap contributors"). The background is the built-in world map (Natural
+Earth, public domain); OpenStreetMap's online tiles are loaded only if chosen under
+Settings → Map & charts, under the
+[tile usage policy](https://operations.osmfoundation.org/policies/tiles/). See
+`THIRD_PARTY_NOTICES.md` in the repository root.

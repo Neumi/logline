@@ -13,3 +13,4 @@ build/
 config/data/
 # the built browser demo (demo/build.py)
 demo/_site/
+demo/.cache/

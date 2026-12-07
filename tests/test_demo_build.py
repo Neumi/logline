@@ -51,6 +51,8 @@ def test_build_writes_every_page_with_the_shim(build: ModuleType, tmp_path: Path
     assert (out / ".nojekyll").is_file()
     assert json.loads((out / "basemap" / "world.json").read_text("utf-8"))
     assert (out / "demo" / "data" / "charts.json").is_file()
+    for png in (build.DEMO / "data" / "depth").glob("*.png"):  # <img> URLs, not fetch()
+        assert (out / "api" / "bathy" / png.name).is_file()
     for f in (out / "static").glob("*.js"):
         text = f.read_text("utf-8")
         assert re.search(r"""["'`]/(api|static)/""", text) is None, f.name
@@ -64,3 +66,13 @@ def test_fixtures_come_from_the_package(build: ModuleType) -> None:
     assert kinds <= build.DEMO_KINDS  # no sonar: it needs the server
     assert fx["nav_defaults"]["active_boat"] in {b["id"] for b in fx["boats"]}
     assert "nmea" in fx["parsers"]
+    assert "fairway" in fx["seamark_line_area_types"]
+
+
+def test_demo_data_has_its_licences() -> None:
+    """Data in the repository says where it comes from and under which licence."""
+    data = DEMO / "data"
+    if (data / "depth" / "layers.json").exists():
+        assert "CC BY 4.0" in (data / "depth" / "LICENSE.md").read_text("utf-8")
+    if (data / "seamarks" / "areas.json").exists():
+        assert "ODbL" in (data / "seamarks" / "LICENSE.md").read_text("utf-8")

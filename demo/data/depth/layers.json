@@ -1,0 +1,55 @@
+[
+ {
+  "id": "gmrt-kiel-bay",
+  "name": "GMRT Kiel Bay",
+  "kind": "depth",
+  "corners": [],
+  "image_size": [],
+  "image_kind": "",
+  "show_map": true,
+  "show_3d": true,
+  "opacity": 0.85,
+  "file": "download:gmrt",
+  "epsg": 4326,
+  "crs": "WGS 84 \u00b7 EPSG:4326",
+  "width": 1730,
+  "height": 1414,
+  "cell_m": 35.509,
+  "bounds": [
+   [
+    54.299378,
+    9.7995299
+   ],
+   [
+    54.7504675,
+    10.7503969
+   ]
+  ],
+  "depth_min": -134.27,
+  "depth_max": 31.59,
+  "coverage": 0.999,
+  "color_range": [
+   0.0,
+   24.95
+  ],
+  "values": "elevation",
+  "show_contours": true,
+  "contour_labels": true,
+  "contour_interval": 0,
+  "contours_3d": true,
+  "image_style": 5,
+  "imported": "2026-12-07T21:51:52.622292Z",
+  "notes": "GMRT (Global Multi-Resolution Topography), CC BY 4.0. Not for navigation.",
+  "grid": "gmrt-kiel-bay.grid.bin.gz",
+  "grid_meta": {
+   "width": 865,
+   "height": 707,
+   "x0": 9.799529870443084,
+   "dx": 0.0010992682276604975,
+   "y0": 54.750467512705946,
+   "dy": -0.0006380333111166101,
+   "scale": 0.1,
+   "nodata": -32768
+  }
+ }
+]

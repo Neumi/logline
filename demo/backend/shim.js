@@ -3,9 +3,11 @@
 //   • fetch("…/api/…") is answered by server.js instead of the network,
 //   • new WebSocket("…/ws/live") gets the runtime's live data,
 //   • download links (GPX, TOML, GeoJSON) are made in the browser,
-//   • the background map and seamarks come from OpenStreetMap / OpenSeaMap tiles online
-//     (with their attribution; the real Logline uses offline charts only),
+//   • depth grids and seamarks come from the repository (demo/data, mapdata.js), the
+//     background is the built-in world map like on the server; OpenStreetMap tiles
+//     (online, with their attribution) can be chosen under Settings → Map & charts,
 //   • a banner says what this is, and offers "Choose serial port" and "Reset demo".
+import { MapData } from "./mapdata.js";
 import { Runtime } from "./runtime.js";
 import { Server } from "./server.js";
 import { Store } from "./store.js";
@@ -15,8 +17,8 @@ const BASE = new URL("..", import.meta.url).pathname.replace(/\/$/, ""); // "" o
 const OSM_SENTINEL = `${BASE}/tiles/osm/{z}/{x}/{y}.png`; // the "tile set" the demo offers
 const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
-const OPENSEAMAP_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
-const OPENSEAMAP_ATTRIBUTION = 'seamarks &copy; <a href="https://www.openseamap.org" target="_blank" rel="noopener">OpenSeaMap</a> contributors';
+
+const GMRT_ATTRIBUTION = 'depth <a href="https://www.gmrt.org" target="_blank" rel="noopener">GMRT</a> (CC BY 4.0)';
 
 const realFetch = window.fetch.bind(window);
 const RealWebSocket = window.WebSocket;
@@ -30,10 +32,14 @@ const ready = (async () => {
   const fx = await get("/demo/fixtures.json", null);
   if (!fx) throw new Error("demo/fixtures.json is missing: build the demo with demo/build.py");
   charts = await get("/demo/data/charts.json", { charts: [] });
-  fx.nav_defaults = { ...fx.nav_defaults, tile_url: OSM_SENTINEL };
   rt = new Runtime(fx, store);
   rt.start();
-  server = new Server(rt, { charts, osmTileUrl: OSM_SENTINEL });
+  const load = async (path) => {
+    const r = await realFetch(`${BASE}/demo/data/${path}`);
+    return r.ok ? r.arrayBuffer() : null;
+  };
+  const mapdata = new MapData(load, fx.seamark_line_area_types || []);
+  server = new Server(rt, { charts, osmTileUrl: OSM_SENTINEL, mapdata });
   window.loglineDemo = { rt, server, store }; // for poking around in the console
 })();
 ready.catch((e) => { console.error(e); banner(`The demo could not start: ${e.message}`); });
@@ -132,7 +138,7 @@ document.addEventListener("click", async (ev) => {
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }, true);
 
-// --- map tiles: the online background, charts from the repository, OpenSeaMap seamarks ---
+// --- map tiles: OpenStreetMap (online, if chosen), charts from the repository ---
 if (window.L) {
   const tileLayer = L.tileLayer;
   L.tileLayer = (url, options = {}) => {
@@ -147,10 +153,9 @@ if (window.L) {
     }
     return tileLayer(url, options);
   };
-  L.Map.addInitHook(function addSeamarks() {
-    const pane = this.createPane("openseamap");
-    Object.assign(pane.style, { zIndex: 365, pointerEvents: "none" });
-    tileLayer(OPENSEAMAP_URL, { pane: "openseamap", minZoom: 9, maxZoom: 20, maxNativeZoom: 18, attribution: OPENSEAMAP_ATTRIBUTION }).addTo(this);
+  // the depth grid from the repository (demo/data/depth) needs its credit on the map
+  L.Map.addInitHook(function creditDepth() {
+    this.attributionControl?.addAttribution(GMRT_ATTRIBUTION);
   });
 }
 

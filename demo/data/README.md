@@ -1,7 +1,11 @@
-# Charts for the browser demo
+# Map data for the browser demo
 
-Empty on purpose: the demo's background is OpenStreetMap with OpenSeaMap seamarks,
-loaded online. Charts put here are shown on top of it, as the server shows chart files.
+- `depth/`: the GMRT depth grid of Kiel Bay (CC BY 4.0, see `depth/LICENSE.md`),
+- `seamarks/`: seamarks and shoreline of Kiel Bay from OpenStreetMap (ODbL, see
+  `seamarks/LICENSE.md`),
+
+both written by `demo/fetch_data.py` (run it again to refresh them). `charts/` is empty:
+charts put there are shown like the server shows chart files.
 
 ## Adding a chart
 

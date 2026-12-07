@@ -16,21 +16,31 @@ The Python server's dependencies (FastAPI, Uvicorn, pydantic, httpx, websockets,
 optionally pyserial-asyncio) are installed by pip, not included here; all are under
 MIT, BSD or Apache-2.0 licences.
 
-## Loaded online by the browser demo only
+## Map data in the repository (browser demo only)
 
-The real Logline uses no map data from the internet (offline charts only). The demo
-(`demo/`) shows online map tiles so it works without any chart files in the repository.
-They are loaded by the visitor's browser straight from their servers and are not
-copied into this repository or the built site.
+Data for Kiel Bay, downloaded once with `demo/fetch_data.py` (by the same code the
+server uses for its downloads) and committed so the demo works without downloading
+anything. The licences cover these data files only.
+
+| What | Licence | Where | Attribution shown on the map |
+|---|---|---|---|
+| [GMRT](https://www.gmrt.org) depth grid (Global Multi-Resolution Topography, Lamont-Doherty Earth Observatory; GEBCO where there are no ship surveys): map image, contours, 3D mesh, thinned grid | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([terms](https://www.gmrt.org/about/terms_of_use.php)) | `demo/data/depth/` (`LICENSE.md`, with the citation) | depth GMRT (CC BY 4.0) |
+| [OpenStreetMap](https://www.openstreetmap.org) seamarks, shoreline, harbours, fairways (an extract) | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | `demo/data/seamarks/` (`LICENSE.md`) | © OpenStreetMap contributors |
+
+Both are **not for navigation**.
+
+## Loaded online by the browser demo, if chosen
+
+Under Settings → Map & charts the demo offers OpenStreetMap's standard tiles as a map
+background (the default is the built-in world map, as on the server). They are then
+loaded by the visitor's browser from OpenStreetMap's servers, not copied anywhere.
 
 | What | Licence / terms | Attribution shown on the map |
 |---|---|---|
 | [OpenStreetMap](https://www.openstreetmap.org) standard tiles (`tile.openstreetmap.org`) | data: [ODbL 1.0](https://opendatacommons.org/licenses/odbl/); tiles: [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/); use under the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) | © OpenStreetMap contributors |
-| [OpenSeaMap](https://www.openseamap.org) seamark tiles (`tiles.openseamap.org`) | data from OpenStreetMap (ODbL); tiles CC BY-SA | seamarks © OpenSeaMap contributors |
 
-The OSM tile servers are run by volunteers for light use. The demo is a small test
-site: if it ever gets heavy traffic, switch it to a tile provider meant for that (see
-`demo/README.md`).
+The OSM tile servers are run by volunteers for light use; the demo only loads them when
+a visitor picks them.
 
 ## Charts in the repository
 

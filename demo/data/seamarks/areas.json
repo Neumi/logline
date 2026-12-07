@@ -1,0 +1,21 @@
+[
+ {
+  "id": "kiel-bay",
+  "name": "Kiel Bay (OpenStreetMap)",
+  "bounds": [
+   [
+    54.3,
+    9.8
+   ],
+   [
+    54.75,
+    10.75
+   ]
+  ],
+  "count": 3247,
+  "downloaded": "2026-12-07T21:52:50+00:00",
+  "source": "OpenStreetMap (Overpass API)",
+  "shore": true,
+  "shore_km": 194.4
+ }
+]
