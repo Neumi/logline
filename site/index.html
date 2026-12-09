@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline: a chart plotter for hobby boaters</title>
+  <meta name="description" content="Open source chart plotter for hobby boaters. Runs on a Raspberry Pi on board, used from any browser. Try it in your browser.">
+  <meta property="og:title" content="Logline: a chart plotter for hobby boaters">
+  <meta property="og:description" content="Runs on a Raspberry Pi on board, used from any browser. Try the demo, nothing to install.">
+  <meta property="og:image" content="images/chart.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 17c3-6 6 2 9-4s5-5 9-6' fill='none' stroke='%2358a6ff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #0d1117; --panel: #161b22; --line: #2d333b; --text: #e6edf3; --muted: #9fb3c8;
+      --accent: #58a6ff; --accent-2: #ff4fd8; --warn: #f2a541; --radius: 12px;
+      color-scheme: dark;
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #57606a;
+        --accent: #0969da; --accent-2: #bf3989; --warn: #9a6700; color-scheme: light;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    a { color: var(--accent); }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+    header.top { display: flex; align-items: center; gap: 20px; padding: 18px 0; }
+    header.top .brand { font-weight: 700; font-size: 20px; display: flex; gap: 8px; align-items: center; color: var(--text); text-decoration: none; }
+    header.top nav { margin-left: auto; display: flex; gap: 18px; flex-wrap: wrap; }
+    header.top nav a { color: var(--muted); text-decoration: none; }
+    header.top nav a:hover { color: var(--text); }
+    .hero { padding: 48px 0 32px; display: grid; gap: 24px; }
+    .hero h1 { font-size: clamp(34px, 6vw, 56px); line-height: 1.08; margin: 0; letter-spacing: -.02em; }
+    .hero h1 em { font-style: normal; color: var(--accent); }
+    .hero p.lead { font-size: clamp(18px, 2.2vw, 21px); color: var(--muted); max-width: 720px; margin: 0; }
+    .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 10px;
+      font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--text); background: var(--panel); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn:hover { filter: brightness(1.1); }
+    .warn { color: var(--warn); font-weight: 600; }
+    .shot { border-radius: var(--radius); border: 1px solid var(--line); width: 100%; height: auto; display: block;
+      box-shadow: 0 20px 60px rgb(0 0 0 / .35); }
+    section { padding: 56px 0; border-top: 1px solid var(--line); }
+    section h2 { font-size: clamp(26px, 3.4vw, 34px); margin: 0 0 8px; letter-spacing: -.01em; }
+    section > .wrap > p.sub { color: var(--muted); margin: 0 0 28px; max-width: 760px; }
+    .grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+    .card h3 { margin: 0 0 6px; font-size: 18px; }
+    .card p { margin: 0; color: var(--muted); font-size: 15.5px; }
+    .gallery { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    .gallery figure { margin: 0; }
+    .gallery figcaption { color: var(--muted); font-size: 14.5px; margin-top: 8px; }
+    .split { display: grid; gap: 32px; grid-template-columns: 1.4fr 1fr; align-items: center; }
+    .split .phone { max-width: 300px; justify-self: center; }
+    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+    @media (max-width: 600px) { header.top nav a:not(:last-child) { display: none; } }
+    pre { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+      overflow-x: auto; margin: 8px 0 18px; }
+    table { width: 100%; border-collapse: collapse; font-size: 15px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    td:first-child { color: var(--muted); }
+    .table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+    .steps { counter-reset: s; display: grid; gap: 14px; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+    .tabs button { font: inherit; font-size: 15px; padding: 8px 14px; border-radius: 8px; cursor: pointer;
+      border: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+    .tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
+    .tabpane[hidden] { display: none; }
+    ul.ticks { padding-left: 20px; margin: 0; }
+    ul.ticks li { margin: 6px 0; }
+    footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 14.5px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="./"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c3-6 6 2 9-4s5-5 9-6" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round"/></svg>Logline</a>
+      <nav>
+        <a href="#features">Features</a>
+        <a href="#why">Why Logline</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/Neumi/logline">GitHub</a>
+      </nav>
+    </header>
+
+    <div class="hero">
+      <h1>A chart plotter for hobby boaters,<br><em>in every browser on board.</em></h1>
+      <p class="lead">Logline runs on a Raspberry Pi or an old laptop on your boat. It reads your
+        instruments and shows the chart, the instruments and the history of every value on any
+        phone, tablet or laptop on the boat's network. You don't need an app, an account or
+        internet at sea. It's open source (MIT).</p>
+      <div class="cta">
+        <a class="btn primary" href="demo/">▶ Try the demo, nothing to install</a>
+        <a class="btn" href="#install">Install on your boat</a>
+        <a class="btn" href="https://github.com/Neumi/logline">Source on GitHub</a>
+      </div>
+      <p class="warn" style="margin:0">Not for navigation. Logline is hobby software: carry official charts and proper equipment.</p>
+      <a href="demo/"><img class="shot" src="images/chart.png" width="1440" height="900"
+        alt="Logline's chart: a route into Kiel Fjord over depth contours and seamarks, with the navigation panel"></a>
+    </div>
+  </div>
+
+  <section id="features">
+    <div class="wrap">
+      <h2>What it does</h2>
+      <p class="sub">The interface you see in the demo is the one that runs on board. The demo
+        just simulates the boat, in your browser.</p>
+      <div class="grid">
+        <div class="card"><h3>Chart</h3><p>Boat, track, AIS targets with CPA/TCPA, range rings, ruler, MOB. Depth colours, contours and a 3D seafloor; seamarks, lights with sectors and the shoreline, all offline.</p></div>
+        <div class="card"><h3>Instruments</h3><p>Speed, course, heading, depth, apparent and true wind, position, water temperature… in windows you arrange yourself.</p></div>
+        <div class="card"><h3>Routes</h3><p>Plan on the chart and follow the route with DTW, BTW, XTE, VMG and ETA. GPX in and out for OpenCPN, Navionics, Garmin.</p></div>
+        <div class="card"><h3>History</h3><p>Every value from every source is kept and plotted over minutes or weeks. Raw logs let you replay a whole trip.</p></div>
+        <div class="card"><h3>Sonar</h3><p>The live echogram of an Open Echo sonar, next to the chart depth under the boat.</p></div>
+        <div class="card"><h3>Your instruments</h3><p>NMEA 0183 and AIS over serial, TCP or UDP, gpsd, Signal K. Set them up in the browser and watch their health and raw data.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="gallery">
+        <figure><img class="shot" loading="lazy" src="images/instruments.png" width="1440" height="900" alt="Instruments page"><figcaption>Instruments, arranged per page.</figcaption></figure>
+        <figure><img class="shot" loading="lazy" src="images/sonar.png" width="1440" height="900" alt="Sonar echogram"><figcaption>A sonar echogram from an Open Echo board.</figcaption></figure>
+        <figure><img class="shot" loading="lazy" src="images/history.png" width="1440" height="900" alt="History plots"><figcaption>The history of any value, live or for any time range.</figcaption></figure>
+        <figure><img class="shot" loading="lazy" src="images/routes.png" width="1440" height="900" alt="Route editor"><figcaption>Routes with legs, bearings and distances.</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="why">
+    <div class="wrap">
+      <div class="split">
+        <div>
+          <h2>Why Logline</h2>
+          <p class="sub">Great open source plotters already exist, OpenCPN above all. Logline takes a different angle:</p>
+          <ul class="ticks">
+            <li><b>Try it in seconds.</b> The whole interface runs in your browser with a simulated boat. In Chrome or Edge it can even read a GPS on your USB port.</li>
+            <li><b>Every value is kept.</b> It records every channel from every source, keeps raw logs of everything received, and can replay a trip.</li>
+            <li><b>The depth under the keel.</b> Depth grids with contours and 3D, the chart depth next to the echo sounder, and a sonar echogram.</li>
+            <li><b>Any device on board.</b> One small server, and the browser is the app.</li>
+            <li><b>Small and readable.</b> Plain Python and plain JavaScript modules, with no build step. Easy to change, easy to extend with plugins.</li>
+          </ul>
+        </div>
+        <img class="shot phone" loading="lazy" src="images/chart-phone.png" width="390" height="844" alt="Logline on a phone">
+      </div>
+      <h3 style="margin-top:40px">How it compares</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>Logline</th><th>OpenCPN</th><th>AvNav</th><th>Signal K + Freeboard-SK</th></tr></thead>
+          <tbody>
+            <tr><td>What it is</td><td>one Python process, UI in any browser</td><td>desktop application</td><td>server on a Pi or Android, UI in the browser</td><td>Node.js data server + web plotter</td></tr>
+            <tr><td>Try without installing</td><td>yes, the full UI in the demo</td><td>no</td><td>no</td><td>no</td></tr>
+            <tr><td>Official ENC charts</td><td>not yet (MBTiles, depth grids)</td><td>yes, mature</td><td>with add-ons</td><td>with add-ons</td></tr>
+            <tr><td>Maturity</td><td>young, alpha</td><td>15+ years, large community</td><td>mature</td><td>mature, large ecosystem</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="sub" style="margin-top:14px">Not there yet: S-57/S-63 vector charts, NMEA 2000, autopilot control. If you need those today, use OpenCPN. Logline can read a Signal K server as a data source.</p>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Install</h2>
+      <p class="sub">On a Raspberry Pi, Linux or macOS. It installs for your user only and needs no sudo.</p>
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-pane="p-script">Install script</button>
+        <button role="tab" aria-selected="false" data-pane="p-docker">Docker</button>
+        <button role="tab" aria-selected="false" data-pane="p-source">From source</button>
+      </div>
+      <div class="tabpane" id="p-script">
+<pre><code>curl -fsSL https://raw.githubusercontent.com/Neumi/logline/main/scripts/install.sh | bash
+logline run -c ~/logline/simulator.toml     # a simulated boat → http://127.0.0.1:5051</code></pre>
+        <p>To start at boot, add <code>-s -- --service</code> after <code>bash</code>. Then edit <code>~/logline/logline.toml</code> for your instruments.</p>
+      </div>
+      <div class="tabpane" id="p-docker" hidden>
+<pre><code>docker run --rm -p 5051:5051 ghcr.io/neumi/logline     # → http://localhost:5051</code></pre>
+        <p>Images for amd64 and arm64 (Raspberry Pi with a 64-bit OS).</p>
+      </div>
+      <div class="tabpane" id="p-source" hidden>
+<pre><code>git clone https://github.com/Neumi/logline &amp;&amp; cd logline
+python -m venv .venv &amp;&amp; . .venv/bin/activate &amp;&amp; pip install -e ".[serial,dev]"
+logline run -c config/simulator.toml</code></pre>
+      </div>
+      <p><a href="https://github.com/Neumi/logline/blob/main/docs/install.md">Install guide</a> ·
+        <a href="https://github.com/Neumi/logline/blob/main/docs/using.md">First steps</a> ·
+        <a href="https://github.com/Neumi/logline/releases">Releases</a></p>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>An open project, with an AI in the loop</h2>
+      <p class="sub">Logline is run in the open by a maintainer working with Claude. Claude replies to new issues
+        within minutes, reproduces bugs with the simulator, reviews pull requests and drafts fixes. A person
+        reviews and merges every change, and checks anything that touches position, depth or routes
+        line by line.</p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/Neumi/logline/issues/new/choose">Report a bug or an idea</a>
+        <a class="btn" href="https://github.com/Neumi/logline/blob/main/CONTRIBUTING.md">Contribute</a>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      Logline is MIT licensed, © The Logline contributors. Not for navigation.<br>
+      Demo map data: depth <a href="https://www.gmrt.org">GMRT</a> (CC BY 4.0), seamarks and shoreline
+      © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL), world map Natural Earth.
+      <a href="https://github.com/Neumi/logline/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>.
+    </div>
+  </footer>
+
+  <script>
+    document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+      document.querySelectorAll(".tabs button").forEach((x) => x.setAttribute("aria-selected", x === b));
+      document.querySelectorAll(".tabpane").forEach((p) => { p.hidden = p.id !== b.dataset.pane; });
+    }));
+  </script>
+</body>
+</html>

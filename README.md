@@ -1,93 +1,137 @@
 # Logline
 
-A chart plotter for hobby boaters: instruments over NMEA 0183 and AIS, a chart with
-the boat, its track and the vessels around, waypoints and routes, and the history of
-every value. Logline runs on a small computer on board (a Raspberry Pi, an old laptop)
-and is used from any browser on the boat's network.
+**A chart plotter for hobby boaters that runs in the browser.** Put it on a Raspberry Pi
+or an old laptop on board, connect your instruments, and use the chart, the instruments
+and the history of every value from any phone, tablet or laptop on the boat's network.
+No app to install on them, no account, no internet needed at sea.
 
-> **Not for navigation.** Logline is hobby software. Use official charts and proper
+[**▶ Try the demo**](https://neumi.github.io/logline/demo/) · [Install](docs/install.md) ·
+[First steps](docs/using.md) · [Releases](https://github.com/Neumi/logline/releases) ·
+[Contributing](CONTRIBUTING.md)
+
+> **Not for navigation.** Logline is hobby software. Carry official charts and proper
 > navigation equipment; Logline is no substitute for either.
 
-This repository holds two things:
+![The chart: a route into Kiel Fjord with depth contours, seamarks and the navigation panel](docs/images/chart.png)
 
-| | **Logline** (the real software) | **Logline demo** (a testing ground) |
+## What it does
+
+- **Chart** with the boat, its track and heading, AIS targets with CPA/TCPA, range rings,
+  ruler, MOB, and the depth under the cursor. Offline: depth grids (download
+  [GMRT](https://www.gmrt.org) for your area, or import GeoTIFFs), seamarks, lights with
+  sectors and the shoreline from OpenStreetMap, MBTiles charts, GIS overlays from QGIS.
+- **Instruments**: speed, course, heading, depth, wind (apparent and true), position,
+  water temperature… in windows you arrange yourself, per page.
+- **Routes and waypoints**: plan on the chart, follow them with DTW, BTW, XTE, VMG, ETA;
+  GPX import and export for OpenCPN, Navionics, Garmin and others.
+- **History** of every value from every source, kept in SQLite, plotted over minutes or
+  weeks, plus raw logs of everything received, for replaying a trip later.
+- **Sonar**: the echogram of an Open Echo sonar (an open source echo sounder board),
+  live, next to the depth on the chart.
+- **Data sources**: NMEA 0183 and AIS over serial, TCP or UDP, gpsd, Signal K, and a
+  simulator for every instrument. Set them up in the browser and see their health, raw
+  messages and parse errors.
+- **Plugins** for new sources, parsers and chart formats (Python entry points).
+
+| Instruments | Sonar | History |
 |---|---|---|
-| What | Python server + web interface | the same web interface, with everything else in the browser |
-| Where | `src/logline/`, `config/`, `tests/` | `demo/` |
-| Runs on | the boat's computer | GitHub Pages (or any static web host) |
-| Data | your instruments: serial, TCP, UDP, files, gpsd, Signal K, sonar | a simulated boat off Kiel; optionally one device on a serial port via Web Serial |
-| Charts | offline only: chart files, tile sets, depth data on the boat's disk | Kiel Bay from the repository: GMRT depth grid, OpenStreetMap seamarks and shoreline; optional free charts from `demo/data/` |
-| Keeps | history (SQLite), raw logs for replays, versioned records | settings and records in your browser's `localStorage`, history only for the open page |
-| For | use on board | trying Logline out without installing anything |
+| ![Instruments](docs/images/instruments.png) | ![Sonar echogram](docs/images/sonar.png) | ![History](docs/images/history.png) |
+| **Routes** | **Data sources** | **On a phone** |
+| ![Routes](docs/images/routes.png) | ![Data sources](docs/images/settings.png) | ![On a phone](docs/images/chart-phone.png) |
 
-The demo is only for testing and showing the software in a simulated scenario. It is
-built from the real software's own web frontend, unchanged, so what you see there is
-what runs on board.
+## Try it
 
-## Folder structure
+**In your browser, nothing to install:** the [demo](https://neumi.github.io/logline/demo/)
+runs Logline's own web interface with a simulated boat off Kiel. In Chrome or Edge it can
+even read a real GPS or NMEA adapter on your USB port (Web Serial).
 
-```
-LICENSE                     MIT
-THIRD_PARTY_NOTICES.md      libraries, map data and their licences
-pyproject.toml              the Python package "logline"
-src/logline/                the real software
-  api/                        HTTP and WebSocket API (FastAPI)
-  core/                       runtime, navigation, routes, AIS, charts, depth data
-  parsers/  sources/          NMEA 0183, AIS, gpsd, Signal K, sonar; serial, TCP, UDP, …
-  storage/                    history, raw logs, records, settings, boat library
-  web/static/                 the web interface (plain ES modules, no build step)
-config/                     example configurations (simulator.toml: a simulated boat)
-tests/                      pytest
-demo/                       the browser demo
-  README.md                   how it works, how to build and deploy it
-  build.py  serve.py          build the static site / serve it locally
-  backend/                    the server's job, in the browser: simulator, NMEA and AIS,
-                              navigation, storage, Web Serial; shim.js connects the frontend
-  fetch_data.py               downloads the demo's depth grid and seamarks (run by hand)
-  data/                       Kiel Bay: depth/ (GMRT, CC BY 4.0), seamarks/ (OSM, ODbL);
-                              charts/ (empty); licences next to the files
-  tests/                      node --test
-.github/workflows/
-  demo-pages.yml              builds the demo and publishes it on GitHub Pages
-```
-
-## Logline on board
-
-Needs Python 3.12 or newer.
+**On your computer, with Docker:**
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
+docker run --rm -p 5051:5051 ghcr.io/neumi/logline
+```
+
+Then open http://localhost:5051 and you have a simulated boat.
+
+## Install
+
+On a Raspberry Pi (Raspberry Pi OS), Linux or macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Neumi/logline/main/scripts/install.sh | bash
 ```
 
 ```bash
-pip install -e ".[serial,dev]"
+logline run -c ~/logline/simulator.toml
 ```
 
+Then open http://127.0.0.1:5051. To start Logline at boot, connect real instruments,
+or install with pipx or Docker instead, see [docs/install.md](docs/install.md).
+
+## How it compares
+
+There are excellent open source plotters already. Logline doesn't replace them. It
+takes a different angle:
+
+| | Logline | [OpenCPN](https://opencpn.org) | [AvNav](https://www.wellenvogel.net/software/avnav/docs/beschreibung.html) | [Signal K](https://signalk.org) + [Freeboard-SK](https://github.com/SignalK/freeboard-sk) |
+|---|---|---|---|---|
+| What it is | one Python process; UI in any browser | desktop application | server on a Pi or Android; UI in the browser | Node.js data server + web plotter app |
+| Try it without installing | yes: the full UI in the browser demo | no | no | no |
+| Official ENC charts (S-57/S-63) | **not yet** (MBTiles and depth grids work) | **yes, mature** | with add-ons | with add-ons |
+| Maturity | young, alpha | 15+ years, large community | mature | mature, large ecosystem |
+
+What Logline puts first:
+
+- **Every value is kept.** Each channel of every source goes into a history you can plot
+  over minutes or weeks, and everything received is logged raw, so a trip can be
+  replayed through the software later.
+- **The depth under the keel.** Depth grids with contours and 3D seafloor, the chart
+  depth under the cursor next to the echo sounder, and a live sonar echogram.
+- **Small and readable.** Plain Python and plain JavaScript modules without a build step.
+  You can follow a value from the serial port to the screen in an afternoon.
+- **Setup in the browser.** Sources, boats and charts are configured in the web
+  interface, and boat setups are TOML files you can share or keep in git.
+
+Not there yet: official vector charts (S-57/S-63), NMEA 2000, autopilot control.
+
+Choose **Logline** if that is what you want and you like to tinker. Choose **OpenCPN** if you
+need official vector charts and a mature, full-featured plotter today. Signal K and
+Logline get on well: Logline can read a Signal K server as a data source.
+
+## How the project is run
+
+Logline is open source (MIT) and run in the open with an AI in the loop: Claude
+([Claude Code](https://claude.com/claude-code)) does the first reply to new issues,
+reproduces bugs, reviews pull requests and drafts fixes. A human maintainer decides
+what gets merged and released, and nothing that touches navigation, depth or position
+goes in without that review. The details, and the safeguards, are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## For developers
+
 ```bash
+git clone https://github.com/Neumi/logline && cd logline
+python -m venv .venv && . .venv/bin/activate && pip install -e ".[serial,dev]"
 logline run -c config/simulator.toml
 ```
 
-Then open http://127.0.0.1:5051. `config/simulator.toml` starts a simulated boat;
-`config/boat.toml` is the starting point for a real one (serial ports, network
-sources). Data sources, boats and charts are set up in the browser afterwards
-(Settings).
+Checks: `ruff check . && mypy && pytest -q`. The browser demo lives in `demo/` and uses
+the frontend in `src/logline/web/static/` unchanged; see [demo/README.md](demo/README.md).
 
-Checks: `ruff check . && mypy && pytest -q`.
-
-## The demo
-
-Try it on the project's GitHub Pages site, or locally:
-
-```bash
-python demo/serve.py
 ```
-
-and open http://127.0.0.1:8000. See [demo/README.md](demo/README.md) for what it
-can and cannot do, Web Serial, charts and publishing.
+src/logline/     the software: api/ (FastAPI), core/ (navigation, routes, AIS, charts,
+                 depth), parsers/ + sources/ (NMEA, AIS, gpsd, Signal K, sonar …),
+                 storage/ (history, raw logs, records), web/static/ (the web interface)
+config/          example setups (simulator.toml: a simulated boat; boat.toml: a real one)
+tests/           pytest
+demo/            the browser demo (GitHub Pages)
+site/            the project page on GitHub Pages
+docs/            install, first steps, screenshots
+scripts/         install.sh, setup-github.sh
+```
 
 ## Licence
 
-Logline is under the [MIT licence](LICENSE), © The Logline contributors. Included
-libraries and map data have licences of their own: see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Map data © OpenStreetMap
+MIT, © The Logline contributors. Included libraries and map data have licences of their
+own: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Map data © OpenStreetMap
 contributors (ODbL), depth data GMRT (CC BY 4.0).

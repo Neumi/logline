@@ -29,6 +29,9 @@ anything. The licences cover these data files only.
 
 Both are **not for navigation**.
 
+The screenshots in `docs/images/` (used by the README and the project site) show this
+data as rendered by Logline, with the same attribution on the map.
+
 ## Loaded online by the browser demo, if chosen
 
 Under Settings → Map & charts the demo offers OpenStreetMap's standard tiles as a map

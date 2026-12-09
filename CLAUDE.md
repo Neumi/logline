@@ -3,6 +3,8 @@
 ## Layout
 - The real software: `src/logline/` (Python server, parsers, sources; web frontend in `src/logline/web/static/`), `config/`, `tests/`.
 - The browser-only demo for GitHub Pages: `demo/`, with `backend/` (JS stand-in for the server), `build.py`, `serve.py`, `fetch_data.py`, `data/` and `tests/`.
+- The project page on GitHub Pages: `site/` (served at `/<repo>/`, the demo at `/<repo>/demo/`). Docs and screenshots: `docs/`. Install script: `scripts/install.sh`.
+- Releases: tag `vX.Y.Z` matching `__version__` in `src/logline/__init__.py` and a `CHANGELOG.md` section; `.github/workflows/release.yml` does the rest. Example setups in `config/` ship in the wheel for `logline init`.
 
 ## Checks
 Use the venv at `.venv/bin/`.

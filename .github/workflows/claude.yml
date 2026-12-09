@@ -1,0 +1,49 @@
+# @claude in an issue or pull request comment, from someone with write access (the
+# action checks it): Claude investigates, reviews, or works on a branch `claude/…` and
+# links a pull request for a maintainer to open. It never merges and never pushes to
+# main. Comments of people without write access are not passed to it.
+# Needs the secret ANTHROPIC_API_KEY.
+name: Claude
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+
+jobs:
+  claude:
+    if: >
+      contains(github.event.comment.body || github.event.review.body || '', '@claude') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+               github.event.comment.author_association || github.event.review.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e ".[serial,dev]"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          include_comments_by_actor: ${{ github.repository_owner }}
+          claude_args: |
+            --permission-mode acceptEdits
+            --max-turns 60
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(ruff check:*),Bash(mypy),Bash(pytest:*),Bash(python demo/build.py:*),Bash(node --test:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --disallowedTools "Bash(git push --force:*),Bash(git push origin main:*)"

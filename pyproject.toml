@@ -4,10 +4,23 @@ build-backend = "hatchling.build"
 
 [project]
 name = "logline"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Chart plotter for hobby boaters: NMEA instruments, map, tracks, waypoints and routes"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
+readme = "README.md"
+authors = [{ name = "The Logline contributors" }]
+keywords = ["chart plotter", "nmea", "ais", "sailing", "boating", "raspberry pi", "marine"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: FastAPI",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: GIS",
+]
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
@@ -26,6 +39,13 @@ dev = [
     "mypy>=1.11",
 ]
 
+[project.urls]
+Homepage = "https://neumi.github.io/logline/"
+Demo = "https://neumi.github.io/logline/demo/"
+Source = "https://github.com/Neumi/logline"
+Issues = "https://github.com/Neumi/logline/issues"
+Changelog = "https://github.com/Neumi/logline/blob/main/CHANGELOG.md"
+
 [project.scripts]
 logline = "logline.cli:main"
 
@@ -34,8 +54,21 @@ logline = "logline.cli:main"
 # [project.entry-points."logline.parsers"]  n2k  = "my_pkg.n2k:Nmea2000Parser"
 # [project.entry-points."logline.charts"]   s57  = "my_pkg.enc:S57Renderer"
 
+[tool.hatch.version]
+path = "src/logline/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/logline"]
+
+# the example setup for `logline init`
+[tool.hatch.build.targets.wheel.force-include]
+"config/boat.toml" = "logline/examples/boat.toml"
+"config/simulator.toml" = "logline/examples/simulator.toml"
+"config/library" = "logline/examples/library"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/", "config/*.toml", "config/library/", "tests/", "README.md", "LICENSE",
+           "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

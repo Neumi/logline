@@ -1,8 +1,10 @@
-"""Command line entry point: ``logline run | check-config | plugins``."""
+"""Command line entry point: ``logline init | run | check-config | plugins``."""
 
 import argparse
 import logging
 import os
+import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -36,6 +38,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--replay", type=Path, metavar="RAW_DIR", help="replay recorded raw logs")
     run.add_argument("--speed", type=float, default=1.0, help="replay speed factor")
 
+    init = sub.add_parser("init", parents=[common], help="create a folder with a starter setup")
+    init.add_argument(
+        "dir", nargs="?", type=Path, default=Path("~/logline"), help="default: ~/logline"
+    )
+    init.add_argument("--force", action="store_true", help="overwrite existing files")
+
     sub.add_parser("check-config", parents=[common], help="validate config and plugins")
     sub.add_parser("plugins", parents=[common], help="list available plugins")
     return p
@@ -47,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "plugins":
             return _plugins()
+        if args.command == "init":
+            return _init(args.dir.expanduser(), args.force)
         config = load_config(args.config)
         if args.command == "check-config":
             return _check(config)
@@ -54,6 +64,39 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(f"configuration error: {e}", file=sys.stderr)
         return 2
+
+
+def _examples() -> Path:
+    """The example setup: packaged in the wheel, or ``config/`` in a source checkout."""
+    packaged = Path(__file__).parent / "examples"
+    return packaged if packaged.is_dir() else Path(__file__).parents[2] / "config"
+
+
+def _init(target: Path, force: bool) -> int:
+    """Write ``logline.toml`` (a real boat), ``simulator.toml`` and the boat library, with
+    their data kept in ``<target>/data/``."""
+    src = _examples()
+    plan = {  # file → (example, data folder)
+        "logline.toml": (src / "boat.toml", "data/boat"),
+        "simulator.toml": (src / "simulator.toml", "data/simulator"),
+    }
+    existing = [n for n in plan if (target / n).exists()]
+    if existing and not force:
+        print(f"{target}: {', '.join(existing)} already there (--force overwrites)")
+        return 1
+    target.mkdir(parents=True, exist_ok=True)
+    for name, (path, data) in plan.items():
+        text = path.read_text("utf-8")
+        text = re.sub(r'(?m)^data_dir = ".*"', f'data_dir = "{data}"', text)
+        text = text.replace("config/boat.toml", f"{target}/logline.toml")
+        text = text.replace("config/simulator.toml", f"{target}/simulator.toml")
+        (target / name).write_text(text, "utf-8")
+    shutil.copytree(src / "library", target / "library", dirs_exist_ok=True)
+    print(f"Logline setup in {target}\n")
+    print(f"  try it with a simulated boat:  logline run -c {target / 'simulator.toml'}")
+    print(f"  on board (edit it first):      logline run -c {target / 'logline.toml'}")
+    print("\nthen open http://127.0.0.1:5051")
+    return 0
 
 
 def _plugins() -> int:

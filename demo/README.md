@@ -98,9 +98,10 @@ node --test 'demo/tests/*.test.mjs'
 ## Publish on GitHub Pages
 
 `.github/workflows/demo-pages.yml` builds the demo on every push to `main` that
-changes the frontend or the demo, and publishes it. Once, in the repository: Settings →
-Pages → Source: **GitHub Actions**. The site is then at
-`https://<owner>.github.io/<repository>/`.
+changes the frontend, the demo or the project page (`site/`), and publishes both: the
+project page at `https://<owner>.github.io/<repository>/` and the demo at
+`…/<repository>/demo/`. Once, in the repository: Settings → Pages → Source:
+**GitHub Actions**.
 
 ## Map data from the repository
 

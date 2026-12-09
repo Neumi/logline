@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Logline</title>
+<script>
+  // GitHub Pages serves this for unknown paths: back into the demo or to the start page
+  const p = location.pathname, i = p.indexOf("/demo/");
+  location.replace(i >= 0 ? p.slice(0, i) + "/demo/" : p.slice(0, p.indexOf("/", 1) + 1) || "/");
+</script>
+<p><a href="./">Logline</a></p>

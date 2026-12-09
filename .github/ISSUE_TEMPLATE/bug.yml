@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in Logline or the demo does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Logline is hobby software and **not for navigation**. A first reply may
+        come from an automated assistant (Claude); a maintainer decides what happens.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Settings → Data sources → …\n2. …"
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Logline on a boat or computer (installed)
+        - Docker
+        - Browser demo (GitHub Pages)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`logline --version`, or the release / image tag"
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Computer and OS, browser, instruments and how they are connected (serial, UDP, gpsd, Signal K …)
+  - type: textarea
+    id: data
+    attributes:
+      label: Logs or NMEA sentences
+      description: A few lines of the log or raw NMEA help a lot (Settings → Data sources → a source → raw data). Remove anything private.
+      render: text

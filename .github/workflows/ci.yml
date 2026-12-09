@@ -1,0 +1,68 @@
+# Checks every push and pull request: lint, types, tests, the browser demo.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -e ".[serial,dev]"
+      - run: ruff check .
+      - run: mypy
+      - run: pytest -q
+
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e .
+      - run: python demo/build.py
+      - run: node --test 'tests/*.test.mjs'
+        working-directory: demo
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build
+      - run: python -m build
+      - name: Install the wheel and start a simulated boat
+        run: |
+          python -m venv /tmp/v
+          /tmp/v/bin/pip install dist/*.whl
+          /tmp/v/bin/logline init /tmp/setup
+          /tmp/v/bin/logline check-config -c /tmp/setup/simulator.toml
+          /tmp/v/bin/logline run -c /tmp/setup/simulator.toml --port 5051 &
+          for i in $(seq 30); do curl -sf http://127.0.0.1:5051/api/info && break; sleep 1; done
+          curl -sf http://127.0.0.1:5051/ > /dev/null

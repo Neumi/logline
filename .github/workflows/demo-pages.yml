@@ -1,11 +1,12 @@
-# Builds the browser demo (demo/) and publishes it on GitHub Pages.
+# Publishes the project site on GitHub Pages: the landing page (site/, with the
+# screenshots from docs/images/) at /<repo>/ and the browser demo (demo/) at /<repo>/demo/.
 # Once: Settings → Pages → Source: GitHub Actions.
-name: Demo on GitHub Pages
+name: Site and demo on GitHub Pages
 
 on:
   push:
     branches: [main]
-    paths: ["src/logline/**", "config/simulator.toml", "demo/**", ".github/workflows/demo-pages.yml"]
+    paths: ["src/logline/**", "config/**", "demo/**", "site/**", "docs/images/**", ".github/workflows/demo-pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,16 +30,21 @@ jobs:
         with:
           node-version: "22"
       - run: pip install -e .
-      - name: Build
-        run: >
-          python demo/build.py
-          --base "/${{ github.event.repository.name }}"
-          --repo "${{ github.server_url }}/${{ github.repository }}"
       - name: Test the demo backend
-        run: node --test 'demo/tests/*.test.mjs'
+        run: python demo/build.py && cd demo && node --test 'tests/*.test.mjs'
+      - name: Build the demo under /demo/
+        run: >
+          python demo/build.py --out _site/demo
+          --base "/${{ github.event.repository.name }}/demo"
+          --repo "${{ github.server_url }}/${{ github.repository }}"
+      - name: Add the landing page
+        run: |
+          cp -r site/. _site/
+          mkdir -p _site/images && cp docs/images/*.png _site/images/
+          sed -i "s|https://github.com/Neumi/logline|${{ github.server_url }}/${{ github.repository }}|g" _site/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: demo/_site
+          path: _site
 
   deploy:
     needs: build

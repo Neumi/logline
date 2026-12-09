@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Try the browser demo
+    url: https://neumi.github.io/logline/demo/
+    about: Logline with a simulated boat, nothing to install.
+  - name: Questions and ideas
+    url: https://github.com/Neumi/logline/discussions
+    about: Ask, share your setup, discuss before opening an issue.
+  - name: Security problem
+    url: https://github.com/Neumi/logline/security/advisories/new
+    about: Report it privately, not as an issue.
