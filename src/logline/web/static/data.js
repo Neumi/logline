@@ -2,9 +2,11 @@
 //
 // The view (charts, their channels, time range) is saved per browser and can be
 // shared as a link (#v=…). /data#add=nmea.sog or #add=nmea.* adds channels to
-// a new chart, e.g. from the dashboard.
+// a new chart, e.g. from the dashboard. "*.sog" (any source, as in the boat setup) is
+// the source currently sending it (chanref.js).
 import { $, api, fmt, h, initPage, onLive, onSourceColors, serverNow, sourceColor, toast } from "/static/common.js";
 import { HistoryChart } from "/static/charts.js";
+import { resolveChannel, resolveChannels } from "/static/chanref.js";
 
 const store = {
   get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
@@ -17,6 +19,7 @@ const st = {
   active: 0,
   charts: [], // HistoryChart per view chart
   catalogDirty: false,
+  sourceOrder: [], // configured source names, for "*.field" channels (chanref.js)
 };
 
 const isLive = () => "minutes" in st.view.range;
@@ -30,19 +33,20 @@ async function defaultView() {
   try {
     const info = await api("/api/info");
     const c = info.boat?.channels || {};
-    const strip = (ref) => (ref ? ref.replace(/^-/, "") : null);
+    const pick = (...refs) => resolveChannels(refs, st.catalog.values(), st.sourceOrder);
+    const charts = [pick(c.sog, c.stw), pick(c.depth), pick(c.wind_speed)].filter((x) => x.length);
     return {
-      charts: [
-        [strip(c.sog), strip(c.stw)].filter(Boolean),
-        [strip(c.depth)].filter(Boolean),
-        [strip(c.wind_speed)].filter(Boolean),
-      ].filter((x) => x.length),
+      charts: charts.length ? charts : [[]], // nothing heard yet: one empty chart
       range: { minutes: 60 },
     };
   } catch { return { charts: [[]], range: { minutes: 60 } }; }
 }
 
 function expand(pattern) {
+  if (pattern.startsWith("*.")) {
+    const channel = resolveChannel(pattern, st.catalog.values(), st.sourceOrder);
+    return channel ? [channel] : [];
+  }
   if (pattern.endsWith(".*")) {
     const prefix = pattern.slice(0, -1);
     return [...st.catalog.keys()].filter((c) => c.startsWith(prefix) && isNumeric(st.catalog.get(c)));
@@ -249,12 +253,15 @@ $("copy-link").addEventListener("click", async () => {
 initPage();
 (async () => {
   await loadCatalog();
+  st.sourceOrder = await api("/api/sources").then((l) => l.map((s) => s.config.name)).catch(() => []);
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get("v")) {
     try { st.view = JSON.parse(hash.get("v")); } catch { toast("Invalid view link.", "bad"); }
   } else {
     st.view = store.get("data.view") || (await defaultView());
   }
+  // views saved or shared with "*.field" channels (before chanref.js) → real channels
+  st.view.charts = st.view.charts.map((c) => resolveChannels(c, st.catalog.values(), st.sourceOrder));
   if (hash.get("add")) {
     const add = hash.get("add").split(",").flatMap(expand);
     if (add.length) { st.view.charts.push(add); st.active = st.view.charts.length - 1; }
