@@ -106,6 +106,8 @@ logline run -c config/simulator.toml
 ## After installing
 
 1. Try it: run `logline run -c ~/logline/simulator.toml` and open http://127.0.0.1:5051.
+   That is a setup with simulated instruments, not a special mode: see
+   [Two setups](using.md#two-setups-simulated-instruments-and-your-boat).
 2. Set up your boat: see [First steps](using.md). In short, edit
    `~/logline/logline.toml` (it is commented), run
    `logline check-config -c ~/logline/logline.toml`, then

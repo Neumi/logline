@@ -12,7 +12,7 @@ No app to install on them, no account, no internet needed at sea.
 > **Not for navigation.** Logline is hobby software. Carry official charts and proper
 > navigation equipment; Logline is no substitute for either.
 
-![The chart: a route into Kiel Fjord with depth contours, seamarks and the navigation panel](docs/images/chart.png)
+![The chart: a route out into Kiel Bay with depth contours, seamarks and the navigation panel](docs/images/chart.png)
 
 ## What it does
 
@@ -65,7 +65,10 @@ curl -fsSL https://raw.githubusercontent.com/Neumi/logline/main/scripts/install.
 logline run -c ~/logline/simulator.toml
 ```
 
-Then open http://127.0.0.1:5051. To start Logline at boot, connect real instruments,
+Then open http://127.0.0.1:5051. `simulator.toml` is a setup whose instruments are
+simulated, so you can try everything without a boat. For your boat, use
+`~/logline/logline.toml` ([why two files](docs/using.md#two-setups-simulated-instruments-and-your-boat)).
+To start Logline at boot, connect real instruments,
 or install with pipx or Docker instead, see [docs/install.md](docs/install.md).
 
 ## How it compares
@@ -98,13 +101,10 @@ Choose **Logline** if that is what you want and you like to tinker. Choose **Ope
 need official vector charts and a mature, full-featured plotter today. Signal K and
 Logline get on well: Logline can read a Signal K server as a data source.
 
-## How the project is run
+## Contributing
 
-Logline is open source (MIT) and run in the open with an AI in the loop: Claude
-([Claude Code](https://claude.com/claude-code)) does the first reply to new issues,
-reproduces bugs, reviews pull requests and drafts fixes. A human maintainer decides
-what gets merged and released, and nothing that touches navigation, depth or position
-goes in without that review. The details, and the safeguards, are in
+Bug reports from real boats help most: [open an issue](https://github.com/Neumi/logline/issues/new/choose)
+with your instruments and a few lines of raw NMEA. Pull requests are welcome, see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## For developers

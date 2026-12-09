@@ -7,6 +7,33 @@ This guide assumes Logline is [installed](install.md) and running, and you have
 > **Not for navigation.** Logline is hobby software. Use it alongside official charts
 > and proper equipment, never instead of them.
 
+## Two setups: simulated instruments and your boat
+
+Logline has no simulation mode. It always works the same way: it reads its **data
+sources**, decodes what they send and shows it. A config file says which sources to
+read, where to keep the data and who may connect, and `logline run -c <file>` picks the
+file.
+
+`logline init` writes two of them into `~/logline`:
+
+| | `simulator.toml` | `logline.toml` |
+|---|---|---|
+| Sources | simulated instruments (GPS, compass, echo sounder, log, wind, AIS, sonar) for a boat sailing a loop off Kiel | your instruments: an NMEA multiplexer on UDP port 10110, a serial port (off until you set it up) |
+| Reachable from | this computer only (`127.0.0.1`) | every device on the boat's network (`0.0.0.0`) |
+| Data in | `~/logline/data/simulator/` | `~/logline/data/boat/` |
+
+A simulated instrument is a source like any other. It just makes up its NMEA sentences
+instead of reading them from a port, and everything after that (navigation, history,
+chart) is the same. So you can try Logline before anything is connected, and the
+made-up trips never mix with your real ones. You can also mix the two: add a simulated
+AIS (`sim-ais`) to your real boat, for example, to see how targets look.
+
+The sources in the file are only the starting point. On the first start Logline copies
+them into its data folder, and from then on you change them in the browser
+(Settings → Data sources), which is also where you see whether they work. Editing the
+file again later has no effect on a setup that has already run; **Export as TOML**
+writes the current sources back to a file.
+
 ## 1. Connect your instruments
 
 **Settings → Data sources → + Add source.** Each source is one connection, and Logline
@@ -27,9 +54,8 @@ A source shows its state (`ok`, `stale`, `error`), its message rate and parse er
 **Messages** shows the raw sentences as they arrive, and **Channels** the values decoded
 from them. Changes take effect at once and restart only that source.
 
-You can also write sources into `logline.toml` (see the comments there). The browser
-keeps its own copy in the data folder after the first start. **Export as TOML** writes
-the current sources back to a file you can keep.
+You can also write sources into `logline.toml` before the first start (see the
+comments there and [Two setups](#two-setups-simulated-instruments-and-your-boat)).
 
 ## 2. Describe your boat
 
