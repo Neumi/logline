@@ -38,13 +38,14 @@ elif [ -z "$VERSION" ]; then
     | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n1 || true)
 fi
 if [ "$VERSION" = local ]; then
-  PKG="$LOGLINE_PACKAGE"
-  say "Installing $PKG"
+  PKG="$LOGLINE_PACKAGE[serial]"
+  say "Installing $LOGLINE_PACKAGE"
 elif [ -n "$VERSION" ]; then
-  PKG="https://github.com/$REPO/releases/download/v$VERSION/logline-$VERSION-py3-none-any.whl"
+  # extras on a URL need the "name[extra] @ url" form
+  PKG="logline[serial] @ https://github.com/$REPO/releases/download/v$VERSION/logline-$VERSION-py3-none-any.whl"
   say "Installing Logline $VERSION"
 else
-  PKG="logline @ git+https://github.com/$REPO@main"
+  PKG="logline[serial] @ git+https://github.com/$REPO@main"
   say "No release found: installing Logline from the main branch"
 fi
 
@@ -57,11 +58,11 @@ done
 
 if command -v uv >/dev/null; then
   uv venv --quiet --allow-existing --python ">=3.12" "$PREFIX"
-  uv pip install --quiet --python "$PREFIX/bin/python" --upgrade "$PKG[serial]"
+  uv pip install --quiet --python "$PREFIX/bin/python" --upgrade "$PKG"
 elif [ -n "$PY" ]; then
   "$PY" -m venv "$PREFIX" || die "could not create a Python environment (Debian/Raspberry Pi OS: sudo apt install python3-venv)"
   "$PREFIX/bin/pip" install --quiet --upgrade pip
-  "$PREFIX/bin/pip" install --quiet --upgrade "$PKG[serial]"
+  "$PREFIX/bin/pip" install --quiet --upgrade "$PKG"
 else
   die "Logline needs Python 3.12 or newer. Install it, or install uv
   (curl -LsSf https://astral.sh/uv/install.sh | sh) and run this again."
