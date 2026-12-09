@@ -15,6 +15,8 @@ TOPIC_HEALTH = "health"
 TOPIC_NAV = "nav"
 TOPIC_SETTINGS = "settings"
 TOPIC_RECORD = "record"  # a drawing, waypoint, route or saved track changed
+TOPIC_AIS = "ais"  # the AIS targets around (core/ais.py)
+TOPIC_SONAR = "sonar"  # an echo line of a sonar (core/sonar.py): only on /ws/sonar
 
 Item = tuple[str, object]
 

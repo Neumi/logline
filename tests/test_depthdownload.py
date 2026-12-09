@@ -125,8 +125,10 @@ def _pixels(png: bytes) -> list[tuple[int, int, int, int]]:
     return [tuple(row[i : i + 4]) for row in rows for i in range(0, len(row), 4)]  # type: ignore[misc]
 
 
-def test_land_has_the_land_colour(tmp_path: Path) -> None:
-    from logline.core.bathy import IMAGE_STYLE, LAND_RGB, prepare
+def test_land_is_transparent(tmp_path: Path) -> None:
+    import struct
+
+    from logline.core.bathy import IMAGE_STYLE, prepare
     from logline.core.geotiff import read_geotiff
 
     # elevation: the west half an island (+20 m), the east half sea (-100 ... -190 m)
@@ -134,9 +136,12 @@ def test_land_has_the_land_colour(tmp_path: Path) -> None:
     grid = read_geotiff(make_tiff(values, 10, 10, epsg=4326, origin=(7.0, 55.0), cell=0.01))
     facts, png, _ = prepare(grid, "elevation")
     assert facts["color_range"][0] >= 0 and facts["image_style"] == IMAGE_STYLE
-    colours = {p[:3] for p in _pixels(png) if p[3]}
-    land = {c for c in colours if max(abs(a - b) for a, b in zip(c, LAND_RGB, strict=True)) < 40}
-    assert land and len(colours - land) > 3  # shaded land colour, depth colours for the sea
+    pixels = _pixels(png)
+    width = struct.unpack(">I", png[16:20])[0]
+    west = [p for i, p in enumerate(pixels) if i % width < width // 3]
+    east = [p for i, p in enumerate(pixels) if i % width > width * 2 // 3]
+    assert all(p[3] == 0 for p in west)  # the island: left to the shoreline / background
+    assert all(p[3] == 255 for p in east) and len({p[:3] for p in east}) > 3  # depth colours
     assert facts["values"] == "elevation"
 
 

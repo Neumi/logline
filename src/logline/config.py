@@ -31,7 +31,7 @@ class _Strict(BaseModel):
 
 class ServerConfig(_Strict):
     host: str = "127.0.0.1"
-    port: int = Field(default=8080, ge=1, le=65535)
+    port: int = Field(default=5051, ge=1, le=65535)
 
 
 class StorageConfig(_Strict):
@@ -62,6 +62,9 @@ class SourceConfig(_Strict):
     parser: str | None = None
     enabled: bool = True
     stale_after: float = Field(default=5.0, gt=0)
+    # keep every message on disk (raw log, for replays); off for a sonar's echoes: about
+    # 100 MB an hour
+    raw_log: bool = True
     options: dict[str, Any] = Field(default_factory=dict)
     parser_options: dict[str, Any] = Field(default_factory=dict)
     limits: dict[str, tuple[float, float]] = Field(default_factory=dict)

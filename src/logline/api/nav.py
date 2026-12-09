@@ -28,6 +28,12 @@ async def nav_state(rt: RuntimeDep) -> dict[str, Any]:
     return rt.nav.state
 
 
+@router.get("/ais")
+async def ais_targets(rt: RuntimeDep) -> list[dict[str, Any]]:
+    """The AIS targets around, nearest first, with range, bearing, CPA and TCPA."""
+    return rt.update_ais()
+
+
 @router.get("/nav/track")
 async def nav_track(
     rt: RuntimeDep, minutes: Annotated[int, Query(ge=1, le=7 * 24 * 60)] = 60

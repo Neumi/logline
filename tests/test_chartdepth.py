@@ -66,3 +66,17 @@ def test_world_basemap_is_served(tmp_path: Path) -> None:
     depths = [b["depth"] for b in world["depth"]]  # the depth bands, shallow first
     assert depths == sorted(depths) and depths[0] == 0 and depths[-1] == 10_000
     assert all(b["shape"]["coordinates"] for b in world["depth"])
+
+
+def test_land_in_the_grid_is_0_m_never_negative() -> None:
+    """A harbour a coarse grid takes for land (+4.8 m): no "-4.8 m", but 0 (unknown);
+    next to its shore the depth is blended towards 0 (shallower: the safe side)."""
+    from array import array
+
+    from logline.core.chartdepth import _Grid
+
+    # 2 x 1 cells of 100 m (geographic: x = lon, y = lat; one cell 0.001°): land, water
+    g = _Grid("g", 2, 1, array("f", [-4.8, 6.0]), 10.0, 0.001, 54.001, -0.001, 4326, 100.0)
+    assert g.at(54.0005, 10.0005) == 0.0  # the land cell's centre
+    assert g.at(54.0005, 10.0015) == 6.0  # the water cell's centre
+    assert g.at(54.0005, 10.001) == 3.0  # between them: half of 6, not (6 - 4.8) / 2

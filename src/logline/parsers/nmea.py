@@ -6,6 +6,9 @@ on a boat send.
 Talker IDs are ignored (GPGGA, GNGGA, INGGA … all parse as GGA). Unknown sentence
 types are skipped silently. A message may hold several sentences (one per line).
 
+``!AIVDM`` (AIS received from other vessels, multi-sentence messages reassembled) yields
+samples of kind ``"ais"`` (core/ais.py); ``!AIVDO`` (the own transponder) is skipped.
+
 ZDA additionally yields ``clock_offset_s`` = our receive time - sentence time, a
 direct measure of how far the computer's clock is from GPS time.
 """
@@ -15,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import Field
 
+from logline.core import ais
 from logline.core.model import FieldValue, Quality, RawMessage, Sample
 from logline.parsers.base import ParseError, Parser, ParserOptions
 
@@ -43,6 +47,11 @@ class NmeaParser(Parser):
     name = "nmea"
     Options = NmeaOptions
     options: NmeaOptions
+
+    def __init__(self, source: str, options: ParserOptions) -> None:
+        super().__init__(source, options)
+        # AIS messages longer than one sentence: (sequence id, channel) → fragments
+        self._fragments: dict[tuple[str, str], list[str]] = {}
 
     def parse(self, msg: RawMessage) -> list[Sample]:
         text = msg.data.decode("ascii", errors="replace")
@@ -77,6 +86,11 @@ class NmeaParser(Parser):
         formatter = ident if ident.startswith("P") else ident[2:]
         if self.options.sentences and formatter not in self.options.sentences:
             return None
+        if formatter in ("VDM", "VDO"):
+            try:
+                return self._vdm(f, msg) if formatter == "VDM" else None
+            except (ValueError, IndexError) as e:
+                raise ParseError(f"bad AIS sentence ({e}): {line[:80]!r}") from None
         handler = _HANDLERS.get(formatter)
         if handler is None:
             return None
@@ -84,6 +98,28 @@ class NmeaParser(Parser):
             return handler(self.source, f, msg.received)
         except (ValueError, IndexError) as e:
             raise ParseError(f"bad {formatter} sentence ({e}): {line[:80]!r}") from None
+
+    def _vdm(self, f: list[str], msg: RawMessage) -> Sample | None:
+        count, num, seq, channel, payload = int(f[1]), int(f[2]), f[3], f[4], f[5]
+        fill = int(f[6] or 0)
+        if count > 1:
+            key = (seq, channel)
+            if num == 1:
+                self._fragments[key] = []
+            parts = self._fragments.get(key)
+            if parts is None or len(parts) != num - 1:
+                self._fragments.pop(key, None)
+                return None  # a fragment went missing
+            parts.append(payload)
+            if num < count:
+                if len(self._fragments) > 50:  # never completed: forget the oldest
+                    self._fragments.pop(next(iter(self._fragments)))
+                return None
+            payload = "".join(self._fragments.pop(key))
+        fields = ais.decode(payload, fill)
+        if fields is None:
+            return None
+        return Sample(self.source, "ais", msg.received, fields)
 
 
 # --- field helpers -----------------------------------------------------------

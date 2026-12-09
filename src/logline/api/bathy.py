@@ -11,6 +11,7 @@ changes); the list with names and switches is the settings document ``bathy.json
 
 import asyncio
 import gzip
+import hashlib
 import itertools
 import json
 import logging
@@ -36,6 +37,7 @@ from logline.core.bathy import (
     prepare_image,
     water_range,
 )
+from logline.core.bathymerge import MERGE_VERSION, Part, merge
 from logline.core.bus import TOPIC_SETTINGS
 from logline.core.clock import isoformat, utc_now
 from logline.core.depthdownload import (
@@ -115,10 +117,144 @@ async def list_bathy(rt: RuntimeDep) -> list[BathyLayer]:
 async def depth_at(
     rt: RuntimeDep, lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180)
 ) -> dict[str, Any]:
-    """Chart depth at a position (the plotter's cursor readout, core/chartdepth.py)."""
+    """Chart depth at a position (the plotter's cursor readout, core/chartdepth.py).
+    Where the grids have no water (0, or none): the charted depth of a downloaded area
+    (dredged area, harbour basin: core/shore.py), ``charted`` true."""
     hit = rt.chart_depth.at(lat, lon)
     grids = sum(1 for b in _layers(rt) if b.kind == "depth")
-    return {"depth": hit[0] if hit else None, "layer": hit[1] if hit else None, "grids": grids}
+    charted = False
+    if (hit is None or hit[0] <= 0) and (area := rt.depth_areas.at(lat, lon)):
+        hit, charted = area, True
+    return {
+        "depth": hit[0] if hit else None,
+        "layer": hit[1] if hit else None,
+        "charted": charted,
+        "grids": grids + len(rt.depth_areas),  # 0: the plotter stops asking
+    }
+
+
+# ---------- all depth grids merged into one (core/bathymerge.py) ----------
+# The chart shows one image and one set of contours over all depth grids shown, so
+# colours and contour lines run on where one grid ends. Built in the background when
+# the grids or their settings change; until then the chart shows the grids one by one.
+# Files: _merged.json (what it was built from), _merged.png, _merged.contours.json.gz.
+MERGED = "_merged"  # never a layer id (those start with a letter or digit)
+MERGED_IMAGE_PIXELS = 8_000_000  # about 35 m pixels over 100 x 80 km
+MERGED_CONTOUR_SIDE = 1600
+_merge: dict[str, Any] = {"task": None, "key": "", "error": ""}
+
+
+def merge_inputs(layers: list[BathyLayer]) -> list[BathyLayer]:
+    """The depth grids shown on the map, most important first (as the chart stacks
+    them: uploaded over downloaded, finer over coarser)."""
+    shown = [x for x in layers if x.kind == "depth" and x.show_map]
+    return sorted(shown, key=lambda x: (x.file.startswith("download:"), x.cell_m))
+
+
+def merged_interval(layers: list[BathyLayer]) -> float:
+    """The finest interval set on one of the grids, else a round one for their depths."""
+    chosen = [x.contour_interval for x in layers if x.contour_interval]
+    if chosen:
+        return min(chosen)
+    ranges = [x.color_range or [x.depth_min, x.depth_max] for x in layers]
+    return nice_interval(min(r[0] for r in ranges), max(r[1] for r in ranges))
+
+
+def _merge_key(layers: list[BathyLayer], interval: float) -> str:
+    facts = [(x.id, x.imported, x.values) for x in layers]
+    versions = (MERGE_VERSION, IMAGE_STYLE, CONTOURS_VERSION, interval)
+    return hashlib.sha1(json.dumps([facts, versions]).encode()).hexdigest()[:16]
+
+
+def _build_merged(folder: Path, layers: list[BathyLayer], interval: float) -> dict[str, Any]:
+    parts = []
+    for x in layers:
+        grid = read_geotiff((folder / f"{x.id}.tif").read_bytes())
+        parts.append(Part(grid, depths(grid, x.values)[0]))
+    grid = merge(parts)
+    del parts
+    image, bounds = map_image(grid, grid.values, MERGED_IMAGE_PIXELS)
+    fc = contours(grid, grid.values, interval, MERGED_CONTOUR_SIDE)
+    body = gzip.compress(json.dumps(fc, separators=(",", ":")).encode(), 6)
+    for suffix, content in ((".png", image), (".contours.json.gz", body)):
+        tmp = folder / f"{MERGED}{suffix}.tmp"
+        tmp.write_bytes(content)
+        tmp.replace(folder / f"{MERGED}{suffix}")
+    return {
+        "bounds": [[round(v, 7) for v in p] for p in bounds],
+        "cell_m": round(grid.cell_size_m()[0], 1),
+        "width": grid.width,
+        "height": grid.height,
+    }
+
+
+async def _run_merge(rt: Runtime, layers: list[BathyLayer], interval: float, key: str) -> None:
+    _, folder = _store(rt)
+    try:
+        facts = await asyncio.to_thread(_build_merged, folder, layers, interval)
+    except (OSError, GeoTiffError, ValueError) as e:
+        log.warning("bathymetry: cannot merge the depth grids: %s", e)
+        _merge.update(error=str(e), key=key)
+        return
+    finally:
+        _merge["task"] = None
+    meta = {"key": key, "layers": [x.id for x in layers], "interval": interval, **facts}
+    tmp = folder / f"{MERGED}.json.tmp"
+    tmp.write_text(json.dumps(meta))
+    tmp.replace(folder / f"{MERGED}.json")
+    _merge.update(error="", key=key)
+    log.info("bathymetry: %d depth grids merged, %s m cells", len(layers), facts["cell_m"])
+    rt.bus.publish(TOPIC_SETTINGS, {"doc": "bathy"})
+
+
+def _merged_meta(rt: Runtime) -> dict[str, Any] | None:
+    _, folder = _store(rt)
+    try:
+        meta: dict[str, Any] = json.loads((folder / f"{MERGED}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return meta
+
+
+@router.get("/api/bathy/_merged")
+async def merged(rt: RuntimeDep) -> dict[str, Any]:
+    """The merged depth grids: ``state`` "ready" (with ``key``, ``bounds``, ``layers``,
+    ``interval``), "building" (started now if needed), "failed" or "off" (fewer than two
+    grids shown: the chart shows them as they are)."""
+    layers = merge_inputs(_layers(rt))
+    if len(layers) < 2:
+        return {"state": "off"}
+    interval = merged_interval(layers)
+    key = _merge_key(layers, interval)
+    meta = _merged_meta(rt)
+    if meta and meta.get("key") == key:
+        return {"state": "ready", **meta}
+    if _merge["task"] is None:
+        if _merge["error"] and _merge["key"] == key:
+            return {"state": "failed", "error": _merge["error"]}
+        _merge["task"] = asyncio.create_task(_run_merge(rt, layers, interval, key))
+    return {"state": "building", "layers": [x.id for x in layers]}
+
+
+@router.get("/api/bathy/_merged.png")
+async def merged_image(rt: RuntimeDep) -> FileResponse:
+    _, folder = _store(rt)
+    if not (folder / f"{MERGED}.png").exists():
+        raise HTTPException(404, "the depth grids are not merged yet")
+    return FileResponse(folder / f"{MERGED}.png", media_type="image/png")
+
+
+@router.get("/api/bathy/_merged/contours")
+async def merged_contours(rt: RuntimeDep) -> Response:
+    _, folder = _store(rt)
+    path = folder / f"{MERGED}.contours.json.gz"
+    if not path.exists():
+        raise HTTPException(404, "the depth grids are not merged yet")
+    return Response(
+        path.read_bytes(),
+        media_type="application/json",
+        headers={"Content-Encoding": "gzip", "Cache-Control": "no-cache"},
+    )
 
 
 @router.post("/api/bathy", status_code=201)
@@ -258,7 +394,7 @@ async def _reread(rt: Runtime, layer_id: str) -> None:
 
 async def _restyle(rt: Runtime, layer_id: str) -> None:
     """A depth layer imported with an older IMAGE_STYLE: its map image again from the
-    original file, with the colour range over the water only."""
+    original file, in the current style (the fixed colour scale)."""
     layer = _layer(rt, layer_id)
     if layer.image_style >= IMAGE_STYLE:  # done while waiting for the lock
         return
@@ -268,7 +404,7 @@ async def _restyle(rt: Runtime, layer_id: str) -> None:
     def build() -> bytes:
         grid = read_geotiff((folder / f"{layer_id}.tif").read_bytes())
         d, _ = depths(grid, layer.values)
-        return map_image(grid, d, lo, hi)[0]
+        return map_image(grid, d)[0]
 
     try:
         image = await asyncio.to_thread(build)
@@ -308,9 +444,11 @@ def contour_interval(layer: BathyLayer) -> float:
     return nice_interval(lo, hi)
 
 
-def _build_contours(tif: Path, interval: float) -> bytes:
+def _build_contours(
+    tif: Path, interval: float, values: Literal["elevation", "depth"] | None
+) -> bytes:
     grid = read_geotiff(tif.read_bytes())
-    d, _ = depths(grid)
+    d, _ = depths(grid, values)  # as imported: guessing again can flip land and sea
     fc = contours(grid, d, interval)
     return gzip.compress(json.dumps(fc, separators=(",", ":")).encode(), 6)
 
@@ -336,7 +474,7 @@ async def bathy_contours(rt: RuntimeDep, layer_id: str) -> Response:
             if not tif.exists():
                 raise HTTPException(404, "original file missing — import it again")
             try:
-                body = await asyncio.to_thread(_build_contours, tif, interval)
+                body = await asyncio.to_thread(_build_contours, tif, interval, layer.values)
             except (GeoTiffError, ValueError) as e:
                 raise HTTPException(422, f"contours: {e}") from None
             tmp = path.with_name(path.name + ".tmp")

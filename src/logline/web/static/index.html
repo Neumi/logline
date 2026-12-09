@@ -14,22 +14,32 @@
   <main class="plotter">
     <div class="chart-wrap">
       <div id="map"></div>
-      <div id="toolbar" class="chart-toolbar">
-        <button id="t-follow" title="Keep the boat in view (F)">Follow</button>
-        <button id="t-ruler" title="Measure range and bearing: click two points (R)">Ruler</button>
-        <button id="t-wpt" title="Place a waypoint: click on the chart (W)">+ Waypoint</button>
-        <button id="t-route" title="Plan a route: click the points, then Finish (or double-click)">+ Route</button>
-        <button id="t-mob" class="danger" title="Man overboard: a waypoint at the boat's position, and go to it">MOB</button>
-        <button id="t-save-track" title="Save the live track of the last hours as a track">Save track</button>
+      <!-- navigation tools: moved into the map's left control column (plotter.js) -->
+      <div id="toolbar" class="chart-tools leaflet-bar">
+        <button id="t-follow" title="Follow: keep the boat in view (F)" aria-label="Follow"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" class="fill"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+        <button id="t-ruler" title="Ruler: measure range and bearing, click two points (R)" aria-label="Ruler"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 16.5 16.5 3.5l4 4-13 13z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></button>
+        <button id="t-wpt" title="Waypoint: click on the chart to place one (W)" aria-label="Waypoint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h11l-2.5 3.5L17 11H6"/><path d="M15 17h6M18 14v6"/></svg></button>
+        <button id="t-route" title="Route: click the points, then Finish, Enter or double-click (N)" aria-label="Route"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5-8 4 4 5-9"/><circle cx="5" cy="19" r="1.8" class="fill"/><circle cx="10" cy="11" r="1.8" class="fill"/><circle cx="14" cy="15" r="1.8" class="fill"/><circle cx="19" cy="6" r="1.8" class="fill"/></svg></button>
+        <button id="t-rings" title="Range rings around the boat" aria-label="Range rings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.8" class="fill"/></svg></button>
+        <button id="t-save-track" title="Save the live track of the last hours as a track" aria-label="Save track"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c3-6 6 2 9-4s5-5 9-6"/><path d="M12 13v8M8.5 17.5 12 21l3.5-3.5"/></svg></button>
+        <button id="t-mob" class="mob" title="MOB: man overboard, a waypoint at the boat's position, and go to it" aria-label="Man overboard"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/><path d="M6 6l3.5 3.5M18 6l-3.5 3.5M6 18l3.5-3.5M18 18l-3.5-3.5"/></svg></button>
       </div>
+      <button id="t-panel" class="panel-tab" title="Show or hide the side panel (P)" aria-label="Side panel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
       <div id="tool-hint" class="tool-hint" hidden></div>
       <div id="cursor" class="cursor-readout mono"></div>
       <div id="alarms" class="alarms"></div>
     </div>
-    <aside class="chart-side">
-      <div id="instruments" class="inst-grid"></div>
-      <div id="position" class="inst-pos mono"></div>
-      <div id="navbox" class="navbox"></div>
+    <aside id="side" class="chart-side">
+      <div class="side-tabs">
+        <button id="tab-inst" title="Instruments and navigation">Instruments</button>
+        <button id="tab-routes" title="Routes and waypoints: plan, change, follow (L)">Routes</button>
+        <span class="spacer"></span>
+        <button id="side-edit" title="Change the windows of this panel: add, remove, move, resize">Edit</button>
+      </div>
+      <div id="side-board" class="inst-grid"></div>
+      <div id="route-panel" class="route-panel" hidden></div>
     </aside>
   </main>
   <script type="module" src="/static/plotter.js"></script>

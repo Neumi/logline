@@ -18,6 +18,7 @@ from logline.api import (
     live,
     mapdata,
     nav,
+    seamarks,
     sources,
     system,
     waypoints,
@@ -32,6 +33,7 @@ WORLD_BASEMAP = STATIC_DIR / "vendor" / "naturalearth" / "world-50m.json.gz"
 PAGES = {
     "/": "index.html",  # the chart plotter
     "/instruments": "instruments.html",
+    "/sonar": "sonar.html",
     "/routes": "routes.html",
     "/data": "data.html",
     "/settings/sources": "sources.html",
@@ -62,7 +64,19 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     app = FastAPI(title="Logline", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
-    for module in (system, sources, nav, boats, waypoints, mapdata, history, gis, bathy, charts):
+    for module in (
+        system,
+        sources,
+        nav,
+        boats,
+        waypoints,
+        mapdata,
+        history,
+        gis,
+        bathy,
+        charts,
+        seamarks,
+    ):
         app.include_router(module.router)
     app.include_router(live.router)
 

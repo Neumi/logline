@@ -4,13 +4,15 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from xml.sax.saxutils import escape, quoteattr
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from logline import __version__
 from logline.api.deps import AuthorDep, RuntimeDep
 from logline.api.mapdata import Body, _data, get_record, parse, record_out
 from logline.core.clock import isoformat
+from logline.core.gpx import MAX_GPX_BYTES, GpxError, parse_gpx
+from logline.core.mapdata import Track
 from logline.core.route import ActiveNav, Route, Waypoint, route_summary
 from logline.storage.records import Record
 
@@ -102,10 +104,13 @@ async def delete_route(rt: RuntimeDep, author: AuthorDep, route_id: str) -> Resp
 class Activate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["route", "waypoint"] | None = None  # None: stop navigating
+    kind: Literal["route", "waypoint", "position"] | None = None  # None: stop navigating
     id: str | None = None
     leg: int = Field(default=1, ge=1)  # route: the point to head for first (1 = the second)
     reverse: bool = False
+    lat: float | None = Field(default=None, ge=-90, le=90)  # kind "position"
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    name: str = Field(default="", max_length=100)
 
 
 @router.get("/navigate")
@@ -115,11 +120,17 @@ async def get_active(rt: RuntimeDep) -> ActiveNav:
 
 @router.put("/navigate")
 async def set_active(rt: RuntimeDep, body: Activate) -> dict[str, Any]:
-    """Follow a route, go to a waypoint, or stop (``kind`` null). Returns what is active
-    and the navigation state right away."""
-    if body.kind and not body.id:
+    """Follow a route, go to a waypoint or a position (``kind`` "position" with ``lat``,
+    ``lon``), or stop (``kind`` null). Returns what is active and the navigation state
+    right away."""
+    point = None
+    if body.kind == "position":
+        if body.lat is None or body.lon is None:
+            raise HTTPException(422, "lat and lon are required")
+        point = (body.lat, body.lon, body.name.strip())
+    elif body.kind and not body.id:
         raise HTTPException(422, "id is required")
-    active = await rt.activate(body.kind, body.id, body.leg, body.reverse)
+    active = await rt.activate(body.kind, body.id, body.leg, body.reverse, point)
     return {"active": active.model_dump(), "navigation": rt.nav.state.get("navigation")}
 
 
@@ -136,6 +147,34 @@ async def next_leg(rt: RuntimeDep, step: int = 1) -> dict[str, Any]:
 
 
 # --- GPX ---------------------------------------------------------------------------------
+
+
+@router.post("/import/gpx", status_code=201)
+async def import_gpx(rt: RuntimeDep, author: AuthorDep, request: Request) -> dict[str, Any]:
+    """Waypoints, routes and tracks from a GPX file (the request body)."""
+    data = await request.body()
+    if len(data) > MAX_GPX_BYTES:
+        raise HTTPException(413, "file too large")
+    try:
+        found = parse_gpx(data)
+    except GpxError as e:
+        raise HTTPException(422, str(e)) from None
+    counts = {"waypoints": 0, "routes": 0, "tracks": 0}
+    skipped = list(found["skipped"])
+    for kind, key, model in (
+        ("waypoint", "waypoints", Waypoint),
+        ("route", "routes", Route),
+        ("track", "tracks", Track),
+    ):
+        for item in found[key]:
+            try:
+                rec = await rt.records.create(kind, parse(model, item), author)
+            except HTTPException as e:
+                skipped.append(f"{kind} {item.get('name')}: {e.detail}")
+                continue
+            rt.record_changed(rec)
+            counts[key] += 1
+    return {**counts, "skipped": skipped}
 
 
 def _pt(tag: str, lat: float, lon: float, name: str, extra: str = "") -> str:

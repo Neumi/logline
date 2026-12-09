@@ -1,5 +1,5 @@
 # Logline with a simulated boat: for development and trying it out.
-#   logline run -c config/simulator.toml   →   http://127.0.0.1:8080
+#   logline run -c config/simulator.toml   →   http://127.0.0.1:5051
 #
 # Sources and navigation settings are only seeded from here into a fresh data folder;
 # afterwards change them in the browser (Settings).
@@ -8,7 +8,7 @@ boat = "sailboat"
 
 [server]
 host = "127.0.0.1"
-port = 8080
+port = 5051
 
 [storage]
 data_dir = "../data/simulator"
@@ -19,8 +19,49 @@ dir = "library"
 [user]
 name = "skipper"
 
+# one simulated source per device on board, as separate instruments would send them;
+# they all measure the same boat (loop from the GPS, wind from the wind instrument)
 [[sources]]
-name = "nmea"
-kind = "sim-boat"
+name = "gps-sim"
+kind = "sim-gps"
 parser = "nmea"
 options = { rate_hz = 1.0, lat = 54.5, lon = 10.25, speed_kn = 5.5 }
+
+[[sources]]
+name = "compass-sim"
+kind = "sim-compass"
+parser = "nmea"
+options = { rate_hz = 2.0 }
+
+[[sources]]
+name = "echosounder-sim"
+kind = "sim-echosounder"
+parser = "nmea"
+options = { rate_hz = 1.0 }
+
+[[sources]]
+name = "log-sim"
+kind = "sim-log"
+parser = "nmea"
+options = { rate_hz = 1.0 }
+
+[[sources]]
+name = "wind-sim"
+kind = "sim-wind"
+parser = "nmea"
+options = { rate_hz = 1.0, wind_from = 240.0, wind_kn = 12.0 }
+
+[[sources]]
+name = "ais-sim"
+kind = "sim-ais"
+parser = "nmea"
+stale_after = 30.0
+
+# an Open Echo sonar (simulated): depth and the echogram (Sonar page, sonar window);
+# its echoes are not kept in the raw log (about 100 MB an hour)
+[[sources]]
+name = "sonar-sim"
+kind = "sim-openecho"
+parser = "openecho"
+raw_log = false
+options = { rate_hz = 10.0 }

@@ -17,6 +17,7 @@ from logline.core.clock import utc_now
 from logline.core.model import RawMessage
 
 EmitFn = Callable[[RawMessage], None]
+PositionFn = Callable[[], tuple[float, float] | None]  # the boat: lat, lon (None: no fix)
 
 MAX_LINE = 64 * 1024
 
@@ -27,12 +28,15 @@ class SourceOptions(BaseModel):
 
 class Source(ABC):
     kind: ClassVar[str]
+    title: ClassVar[str] = ""  # a short name for the kind list (optional)
     Options: ClassVar[type[SourceOptions]] = SourceOptions
 
     def __init__(self, name: str, options: SourceOptions, emit: EmitFn) -> None:
         self.name = name
         self.options = options
         self._emit = emit
+        # set by the runtime: for sources that ask for data around the boat (aisstream)
+        self.boat_position: PositionFn = lambda: None
 
     def status(self) -> dict[str, Any]:
         """Transport details for the sources page (bound port, peers, …). JSON-safe."""

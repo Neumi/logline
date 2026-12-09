@@ -16,6 +16,9 @@ const CHANNELS = [
   ["depth", "Depth", "below the transducer, m"], ["wind_angle", "Wind angle", "apparent, ° from the bow"],
   ["wind_speed", "Wind speed", "apparent, kn"], ["water_temp", "Water temp.", "°C"],
 ];
+// the field each value has from the NMEA 0183, Signal K and gpsd parsers
+const FIELDS = { lat: "lat", lon: "lon", cog: "cog", sog: "sog", heading: "heading", stw: "stw",
+  depth: "depth_below_transducer", wind_angle: "wind_angle", wind_speed: "wind_speed", water_temp: "water_temp" };
 const HULLS = { monohull: "Monohull", catamaran: "Catamaran", trimaran: "Trimaran", motor: "Motor boat", dinghy: "Dinghy" };
 
 async function load() {
@@ -70,8 +73,23 @@ function renderDetail() {
     f[key] = ["forward", "starboard", "down"].map((k) => h("input", { type: "number", step: "any", value: o[k], title: k, style: { width: "5.5rem" } }));
     return h("div", { class: "row tight" }, ...f[key].flatMap((el, i) => [h("span", { class: "muted" }, ["fwd", "stbd", "down"][i]), el]), h("span", { class: "muted" }, "m"));
   };
-  const channelNames = () => st.channels.map((c) => c.channel);
+  // *.field: from whichever source sends it (separate devices: GPS, echo sounder, …)
+  const channelNames = () => [...Object.values(FIELDS).map((f) => `*.${f}`), ...st.channels.map((c) => c.channel)];
   const ch = Object.fromEntries(CHANNELS.map(([k]) => [k, combo({ value: v.channels[k] || "", options: channelNames, placeholder: "(not available)" })]));
+  const sources = ["*", ...[...new Set(st.channels.map((c) => c.channel.split(".")[0]))].sort()];
+  const fromSource = h("select", { title: "Set every channel to this data source", onchange: (e) => {
+    const src = e.target.value;
+    e.target.value = "";
+    if (!src) return;
+    const have = new Set(st.channels.map((c) => c.channel));
+    for (const [k, field] of Object.entries(FIELDS)) {
+      const name = `${src}.${field}`;
+      // a channel the source doesn't send (yet): set it anyway when it sends nothing at all
+      if (src === "*" || have.has(name) || ![...have].some((c) => c.startsWith(`${src}.`))) ch[k].input.value = name;
+    }
+    form.dispatchEvent(new Event("input"));
+    toast(`Channels set to ${src}: check them, then Save.`);
+  } }, h("option", { value: "" }, "Take all from a source…"), sources.map((x) => h("option", { value: x }, x === "*" ? "* (any source that sends it)" : x)));
   const hull = h("select", {}, Object.entries(HULLS).map(([k, label]) => h("option", { value: k, selected: k === v.hull }, label)));
   const kind = h("select", {}, [["sail", "Sailing boat"], ["motor", "Motor boat"]].map(([k, l]) => h("option", { value: k, selected: k === v.kind }, l)));
   const notes = h("textarea", { rows: 2 }, v.notes || "");
@@ -129,7 +147,10 @@ function renderDetail() {
     h("label", {}, "Notes"), notes,
     h("fieldset", {}, h("legend", {}, "Channels (source.field)"),
       h("div", { class: "form" }, CHANNELS.flatMap(([k, label, help]) => [h("label", { title: help }, label), ch[k].el])),
-      h("div", { class: "hint" }, "Which channel carries each value: pick from the channels the data sources produce. A leading - negates a value.")),
+      h("div", { class: "row tight" }, fromSource),
+      h("div", { class: "hint" }, "Which channel carries each value: pick from the channels the data sources produce. *.field takes it from whichever source sends it "
+        + "(the first in the list of data sources), for separate devices like a GPS, a compass and an echo sounder. A leading - negates a value. "
+        + "NMEA 0183, Signal K and gpsd sources use the same field names, so “Take all from a source” sets them all at once.")),
   );
   form.addEventListener("input", () => { try { pv.replaceChildren(preview({ ...v, ...read() })); } catch {} });
 

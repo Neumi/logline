@@ -13,12 +13,20 @@ from pydantic import ValidationError
 
 from logline.config import ConfigError, SourceConfig
 from logline.core.chartlayers import BUILTIN_PROVIDERS, ChartProvider
+from logline.parsers.aisstream import AisStreamParser
 from logline.parsers.base import Parser
+from logline.parsers.gpsd import GpsdParser
 from logline.parsers.jsonlines import JsonLinesParser
 from logline.parsers.nmea import NmeaParser
+from logline.parsers.openecho import OpenEchoParser
+from logline.parsers.signalk import SignalKParser
+from logline.sources.aisstream import AisStreamSource
 from logline.sources.base import EmitFn, Source
+from logline.sources.gpsd import GpsdSource
+from logline.sources.openecho import OpenEchoSource
 from logline.sources.serial import SerialSource
-from logline.sources.simulator import BoatSimSource
+from logline.sources.signalk import SignalKSource
+from logline.sources.simulator import SIM_DEVICES
 from logline.sources.tcp import TcpClientSource
 from logline.sources.udp import UdpSource
 
@@ -28,8 +36,24 @@ SOURCE_GROUP = "logline.sources"
 PARSER_GROUP = "logline.parsers"
 CHART_GROUP = "logline.charts"
 
-BUILTIN_SOURCES: list[type[Source]] = [UdpSource, TcpClientSource, SerialSource, BoatSimSource]
-BUILTIN_PARSERS: list[type[Parser]] = [NmeaParser, JsonLinesParser]
+BUILTIN_SOURCES: list[type[Source]] = [
+    UdpSource,
+    TcpClientSource,
+    SerialSource,
+    SignalKSource,
+    GpsdSource,
+    AisStreamSource,
+    OpenEchoSource,
+    *SIM_DEVICES,  # simulated devices on board, in this order
+]
+BUILTIN_PARSERS: list[type[Parser]] = [
+    NmeaParser,
+    SignalKParser,
+    GpsdParser,
+    AisStreamParser,
+    OpenEchoParser,
+    JsonLinesParser,
+]
 
 
 class Registry:

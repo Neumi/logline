@@ -44,7 +44,9 @@ class _Grid:
     downloaded: bool = False  # from an online source: below uploaded grids
 
     def at(self, lat: float, lon: float) -> float | None:
-        """Bilinear between the four nearest cell centres, skipping cells without data."""
+        """Bilinear between the four nearest cell centres, skipping cells without data.
+        Cells at or above sea level count as 0 m (near the shore the grid is too coarse to
+        say more): 0 = the grid has no water here, a small depth = close to its shore."""
         try:
             x, y = from_latlon(self.epsg, lat, lon)
         except ValueError:
@@ -63,9 +65,10 @@ class _Grid:
             if 0 <= c < self.width and 0 <= r < self.height and w > 0:
                 v = self.depth[r * self.width + c]
                 if PLAUSIBLE_M[0] <= v <= PLAUSIBLE_M[1]:  # also False for NaN
-                    total += v * w
+                    total += max(v, 0.0) * w
                     weight += w
-        return total / weight if weight > 0.25 else None  # mostly in a gap: no answer
+        # mostly in a gap: no answer; to the cm (land cells give exactly 0, not 1e-12)
+        return round(total / weight, 2) if weight > 0.25 else None
 
 
 def load_grid(tif: Path, name: str, values: str | None, cell_m: float) -> _Grid:
@@ -98,11 +101,16 @@ class ChartDepth:
         if lat is None or lon is None:
             return None
         self._maybe_reload()
+        land: tuple[float, str] | None = None
         for g in self._grids:
             v = g.at(lat, lon)
-            if v is not None:
+            if v is not None and v > 0:
                 return v, g.name
-        return None
+            if v is not None and land is None:
+                land = v, g.name
+        # no grid has water here: the first one's 0 (land). Water in any grid wins, as on
+        # the chart (core/bathymerge.py): a finer grid can miss a narrow fjord
+        return land
 
     def _maybe_reload(self) -> None:
         now = time.monotonic()

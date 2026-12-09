@@ -30,6 +30,10 @@ class LatestValues:
     def get(self, channel: str) -> ChannelValue | None:
         return self._values.get(channel)
 
+    def names(self) -> list[str]:
+        """All channels, in the order first seen."""
+        return list(self._values)
+
     def values(self) -> dict[str, FieldValue]:
         """Plain channel → value mapping, as stored in event snapshots (EV-02)."""
         return {k: v.value for k, v in self._values.items()}

@@ -43,14 +43,14 @@ const WORLD_PIECE_ZOOM = 3; // from here on: the shapes cut into small pieces, a
 const PIECE_POINTS = 512; // at most this many points per piece (fewer where pieces get small)
 const MERC_MAX_LAT = 85.0511287798;
 /** Web Mercator at zoom 0 (the world 256 px wide), as Leaflet's EPSG:3857. */
-function mercator(lon, lat, out, i) {
+export function mercator(lon, lat, out, i) {
   const s = Math.sin(Math.max(-MERC_MAX_LAT, Math.min(MERC_MAX_LAT, lat)) * Math.PI / 180);
   out[i] = (lon + 180) / 360 * 256;
   out[i + 1] = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256;
 }
 /** GeoJSON (collection, feature or geometry) → {style, closed, parts: [{bb, rings, simple}]}
  * with rings as flat x, y arrays at zoom 0; a polygon (with its holes) is one part. */
-function worldShapes(geo, style) {
+export function worldShapes(geo, style) {
   const out = { style, closed: false, parts: [] };
   const ring = (coords) => {
     const a = new Float64Array(coords.length * 2);
@@ -160,7 +160,7 @@ function ringsAt(part, z, closed) {
   }
   return r;
 }
-const WorldTiles = L.GridLayer.extend({
+export const WorldTiles = L.GridLayer.extend({
   options: { updateWhenZooming: false, keepBuffer: 4, maxZoom: 22 },
   initialize(layers, options) { this._shapes = layers; L.setOptions(this, options); },
   createTile(c) {
@@ -186,26 +186,50 @@ const WorldTiles = L.GridLayer.extend({
       }
       return any;
     };
-    const fill = (style) => { g.fillStyle = style.fill; g.fill("evenodd"); };
+    // style.cut: the shape is cut out of what was drawn before it (fill colour unused)
+    const fill = (style) => {
+      g.fillStyle = style.fill;
+      if (style.cut) g.globalCompositeOperation = "destination-out";
+      g.fill("evenodd");
+      g.globalCompositeOperation = "source-over";
+    };
+    // metres per pixel in this tile (for widths in metres: style.widthM)
+    const latC = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y0 + size / s / 2)) / 256)));
+    const mpp = (40075016.686 * Math.cos(latC)) / (256 * s);
     const stroke = (style) => {
       g.strokeStyle = style.stroke;
-      g.lineWidth = style.width * dpr;
+      const w = style.widthM ? Math.min(style.maxWidth ?? 60, Math.max(style.width ?? 1, style.widthM / mpp)) : style.width;
+      g.lineWidth = w * dpr;
       g.setLineDash((style.dash || []).map((d) => d * dpr));
       g.stroke();
     };
     for (const shape of this._shapes) {
       const { style, closed } = shape;
+      // style.clip(): boxes [x0, y0, x1, y1] at zoom 0 that the shape is drawn in only
+      const clip = style.clip?.();
+      if (clip) {
+        const over = clip.filter((b) => !(b[0] > bx[2] || b[2] < bx[0] || b[1] > bx[3] || b[3] < bx[1]));
+        if (!over.length) continue;
+        g.save();
+        g.beginPath();
+        for (const b of over) g.rect((b[0] - x0) * k, (b[1] - y0) * k, (b[2] - b[0]) * k, (b[3] - b[1]) * k);
+        g.clip();
+      }
+      drawShape(shape, style, closed);
+      if (clip) g.restore();
+    }
+    return canvas;
+    function drawShape(shape, style, closed) {
       if (c.z < WORLD_PIECE_ZOOM) { // whole shapes, simplified: few points
-        if (!path(shape.parts, closed, (p) => ringsAt(p, c.z, closed))) continue;
+        if (!path(shape.parts, closed, (p) => ringsAt(p, c.z, closed))) return;
         if (style.fill) fill(style);
         if (style.stroke) stroke(style);
-        continue;
+        return;
       }
       pieces(shape); // detailed: only the pieces over this tile (outlines apart: no cut edges)
       if (style.fill && path(shape.fills, true)) fill(style);
       if (style.stroke && path(shape.lines, false)) stroke(style);
     }
-    return canvas;
   },
 });
 
@@ -281,18 +305,60 @@ const CornerImage = L.Layer.extend({
   },
 });
 let bathyList = [];
+// One fixed colour scale for all depth grids and charted depth areas (core/bathy.py
+// DEPTH_STOPS): [depth m, rgb], evenly between the stops, the last colour beyond.
+export const DEPTH_STOPS = [[0, [240, 249, 168]], [2, [143, 224, 181]], [5, [72, 194, 210]], [10, [82, 160, 216]],
+  [20, [58, 110, 192]], [50, [52, 62, 152]], [200, [42, 24, 108]]];
 
+/** A depth's colour (m, positive down) on the fixed scale, as the depth grids draw it. */
+export function depthColor(depth) {
+  let rgb = DEPTH_STOPS.at(-1)[1];
+  if (depth <= DEPTH_STOPS[0][0]) rgb = DEPTH_STOPS[0][1];
+  else for (let i = 1; i < DEPTH_STOPS.length; i++) {
+    const [d0, c0] = DEPTH_STOPS[i - 1], [d1, c1] = DEPTH_STOPS[i];
+    if (depth <= d1) { rgb = c0.map((a, k) => Math.round(a + (c1[k] - a) * (depth - d0) / (d1 - d0))); break; }
+  }
+  return `rgb(${rgb.join(",")})`;
+}
+
+/** The scale as a bar with the stop depths under it (each step the same width). */
+export function depthScaleEl() {
+  const n = DEPTH_STOPS.length - 1;
+  const stops = DEPTH_STOPS.map(([, c], i) => `rgb(${c.join(",")}) ${((i / n) * 100).toFixed(1)}%`).join(", ");
+  return h("div", { class: "depth-scale", title: "depth colours (the same for every grid)" },
+    h("i", { style: { background: `linear-gradient(90deg, ${stops})` } }),
+    h("div", {}, ...DEPTH_STOPS.map(([d], i) =>
+      h("span", { style: { left: `${(i / n) * 100}%` } }, i === n ? `${d} m` : String(d)))));
+}
+
+/** The bounds [[s, w], [n, e]] of the depth grids shown on the chart (not images). */
 export async function loadBathy() {
-  const list = bathyList = await api("/api/bathy").catch(() => []);
+  const [list, merged] = await Promise.all([
+    api("/api/bathy").catch(() => []),
+    api("/api/bathy/_merged").catch(() => ({ state: "off" }))]);
+  mergeState = merged;
   for (const [, layer] of bathyLayers) { layerControl.removeLayer(layer); layer.remove(); }
   bathyLayers.clear();
   for (const [, c] of contourLayers) { layerControl.removeLayer(c.group); c.group.remove(); }
   contourLayers.clear();
-  const order = depthOrder(list);
-  for (const b of list) {
+  // all depth grids shown as one (api/bathy.py, merged on the server): one image and one
+  // set of contour lines, so they run on where one grid ends; the grids in it are not
+  // drawn on their own (until it is built, they are)
+  const inMerged = new Set(merged.state === "ready" ? merged.layers : []);
+  const parts = list.filter((b) => inMerged.has(b.id));
+  const shown = list.filter((b) => !inMerged.has(b.id));
+  if (parts.length) shown.unshift({
+    id: "_merged", kind: "depth", name: `all depth grids (${parts.length})`, file: parts.map((b) => b.file).join(", "),
+    imported: merged.key, image_style: "", bounds: merged.bounds, cell_m: merged.cell_m, contour_interval: merged.interval,
+    color_range: [], show_map: true, show_contours: parts.some((b) => b.show_contours),
+    contour_labels: parts.some((b) => b.contour_labels),
+  });
+  bathyList = shown;
+  const order = depthOrder(shown.filter((b) => b.id !== "_merged"));
+  for (const b of shown) {
     const url = `/api/bathy/${encodeURIComponent(b.id)}.png?v=${encodeURIComponent(`${b.imported}-${b.image_style}`)}`;
     const image = b.kind === "image";
-    const pane = image ? "imagery" : depthPane(order.indexOf(b));
+    const pane = image ? "imagery" : depthPane(b.id === "_merged" ? 0 : order.indexOf(b) + 1);
     const img = image
       ? new CornerImage(url, b.corners, b.image_size, { pane, opacity: b.opacity })
       : L.imageOverlay(url, b.bounds, { pane, opacity: 1, interactive: false });
@@ -308,6 +374,7 @@ export async function loadBathy() {
   }
   renderBathyLegend();
 }
+let mergeState = { state: "off" };
 
 function renderBathyLegend() {
   const on = (layer) => layer && map.hasLayer(layer);
@@ -315,15 +382,14 @@ function renderBathyLegend() {
     && (on(bathyLayers.get(b.id)) || on(contourLayers.get(b.id)?.group)));
   bathyLegendEl.hidden = !shown.length;
   syncLegends();
-  bathyLegendEl.replaceChildren(h("b", {}, "Depth grids"), ...shown.map((b) => {
-    const [lo, hi] = b.color_range.length ? b.color_range : [b.depth_min, b.depth_max];
+  const anyMap = shown.some((b) => on(bathyLayers.get(b.id)));
+  const note = { building: "merging the depth grids into one …", failed: `could not merge the grids: ${mergeState.error}` }[mergeState.state];
+  bathyLegendEl.replaceChildren(h("b", {}, "Depth grids"), anyMap ? depthScaleEl() : null, ...shown.map((b) => {
     const interval = contourLayers.get(b.id)?.fc?.interval;
     return h("div", { class: "layers-legend-item", title: `${b.file} · ${fmt(b.cell_m, 1)} m cells` }, b.name,
-      on(bathyLayers.get(b.id))
-        ? h("div", { class: "bathy-ramp" }, h("span", {}, `${fmt(lo, 0)} m`), h("i"), h("span", {}, `${fmt(hi, 0)} m`)) : null,
       on(contourLayers.get(b.id)?.group) && interval
         ? h("div", { class: "muted" }, `contours every ${contourText(interval)} m depth`) : null);
-  }));
+  }), note ? h("div", { class: "muted" }, note) : null);
 }
 
 // Depth contours: lines from the server (built from the GeoTIFF), labels placed on the

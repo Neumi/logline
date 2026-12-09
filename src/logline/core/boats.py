@@ -7,19 +7,18 @@
   in use, the map background, track length, waypoint arrival and the shallow alarm.
 
 The map and the instruments don't know about sources: they read the navigation state
-(core/nav.py) built from the channels named here, e.g. position from ``nmea.lat`` /
-``nmea.lon`` (one multiplexer feeding everything, the usual set-up) and depth from
-``nmea.depth_below_transducer``. A leading ``-`` negates
+(core/nav.py) built from the channels named here, e.g. position from ``*.lat`` / ``*.lon``
+(from whichever source sends them: one multiplexer feeding everything, or separate devices)
+or pinned to one source, e.g. depth from ``nmea.depth_below_transducer``. A leading ``-`` negates
 a channel.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 BOAT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
-OSM_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-OPENSEAMAP_SEAMARKS = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"
+WORLD_MAP = "/basemap/world.json"  # the built-in world map (Natural Earth), offline
 
 HullShape = Literal["monohull", "catamaran", "trimaran", "motor", "dinghy"]
 BoatKind = Literal["sail", "motor"]
@@ -39,21 +38,23 @@ class Offset(_Strict):
 
 
 class BoatChannels(_Strict):
-    """Where the boat's navigation data comes from (``source.field``). None: not
-    available."""
+    """Where the boat's navigation data comes from (``source.field``). ``*.field``: from
+    whichever source sends it, the first in the list of data sources with a current value
+    (separate devices: a GPS, a compass, an echo sounder; core/nav.py any_source). None:
+    not available."""
 
-    lat: str | None = "nmea.lat"
-    lon: str | None = "nmea.lon"
-    cog: str | None = "nmea.cog"  # course over ground, degrees true
-    sog: str | None = "nmea.sog"  # speed over ground, knots
-    heading: str | None = "nmea.heading"  # degrees true
-    stw: str | None = "nmea.stw"  # speed through water (log), knots
+    lat: str | None = "*.lat"
+    lon: str | None = "*.lon"
+    cog: str | None = "*.cog"  # course over ground, degrees true
+    sog: str | None = "*.sog"  # speed over ground, knots
+    heading: str | None = "*.heading"  # degrees true
+    stw: str | None = "*.stw"  # speed through water (log), knots
     # depth below the transducer (DBT, DPT); the depth under the keel is worked out from
     # the transducer depth and the draft
-    depth: str | None = "nmea.depth_below_transducer"
-    wind_angle: str | None = "nmea.wind_angle"  # apparent, degrees from the bow, 0-360
-    wind_speed: str | None = "nmea.wind_speed"  # apparent, knots
-    water_temp: str | None = "nmea.water_temp"  # °C
+    depth: str | None = "*.depth_below_transducer"
+    wind_angle: str | None = "*.wind_angle"  # apparent, degrees from the bow, 0-360
+    wind_speed: str | None = "*.wind_speed"  # apparent, knots
+    water_temp: str | None = "*.water_temp"  # °C
 
 
 class BoatSetup(_Strict):
@@ -103,15 +104,32 @@ DEFAULT_BOATS: list[BoatSetup] = [
 class NavSettings(_Strict):
     active_boat: str = Field(default="sailboat", pattern=BOAT_ID_PATTERN)
     tile_url: str = Field(
-        default=OSM_TILES,
-        description="XYZ tile URL; empty = the built-in world map. Point to a local tile "
-        "server or a tile set in <data_dir>/tiles when offline.",
+        default=WORLD_MAP,
+        description="the built-in world map (the default), a tile set in <data_dir>/tiles, "
+        "or empty (none); no tiles from the internet",
     )
-    seamarks: bool = Field(default=True, description="OpenSeaMap seamarks over the background")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_online_tiles(cls, data: Any) -> Any:
+        """Settings from before map tiles from the internet were dropped: the OpenSeaMap
+        switch goes, an online background becomes the built-in world map."""
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k != "seamarks"}
+            if str(data.get("tile_url", "")).lower().startswith(("http:", "https:", "//")):
+                data["tile_url"] = WORLD_MAP
+        return data
+
     max_age_s: float = Field(default=10.0, gt=0, description="older values count as missing")
     track_minutes: int = Field(default=24 * 60, ge=1, le=7 * 24 * 60)
     arrival_radius_nm: float = Field(default=0.05, gt=0, le=5, description="waypoint reached")
     shallow_alarm_m: float = Field(default=1.0, ge=0, le=100, description="depth under keel")
     heading_line_minutes: float = Field(
         default=6.0, ge=0, le=120, description="length of the COG line: where the boat is then"
+    )
+    ais_cpa_nm: float = Field(
+        default=0.5, ge=0, le=20, description="AIS alarm: a vessel comes closer than this"
+    )
+    ais_tcpa_min: float = Field(
+        default=20.0, ge=0, le=240, description="AIS alarm: … within this many minutes"
     )

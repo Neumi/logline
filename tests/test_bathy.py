@@ -381,7 +381,7 @@ def test_import_api(tmp_path: Path) -> None:
             time.sleep(0.02)
         assert 4500 <= at["depth"] <= 4511.4 and at["layer"] == "Trial site" and at["grids"] == 1
         away = client.get("/api/bathy/depth-at", params={"lat": s - 1, "lon": w}).json()
-        assert away == {"depth": None, "layer": None, "grids": 1}
+        assert away == {"depth": None, "layer": None, "charted": False, "grids": 1}
         assert client.get("/api/bathy/depth-at", params={"lat": 91, "lon": 0}).status_code == 422
         png = client.get("/api/bathy/trial-site.png")
         assert png.headers["content-type"] == "image/png"
@@ -591,3 +591,60 @@ def test_layers_with_a_bogus_range_are_read_again(tmp_path: Path) -> None:
         again = client.get("/api/bathy").json()[0]
         assert again["depth_max"] == pytest.approx(4511.4) and max(again["color_range"]) < 5000
         assert again["show_3d"] is False and again["name"] == "Old"  # the switches stay
+
+
+def test_land_is_flat_and_has_no_contours() -> None:
+    """Above sea level: transparent (the shoreline or the background shows the land),
+    no contour lines."""
+    from logline.core.bathy import map_image
+
+    w, h = 30, 20  # elevation: a bumpy hill on the left (land), deepening sea on the right
+    vals = [(15 - c) * 3.0 + (r % 3) * 7 if c < 15 else -(c - 14) * 2.0
+            for r in range(h) for c in range(w)]  # fmt: skip
+    g = read_geotiff(make_tiff(vals, w, h))
+    d = depths(g, "elevation")[0]
+    fc = contours(g, d, 5)
+    assert fc["features"] and min(f["properties"]["depth"] for f in fc["features"]) > 0
+    image, _ = map_image(g, d)
+    raw = zlib.decompress(image[33:-12][8:])  # IDAT body
+    ow, oh = struct.unpack(">II", image[16:24])
+    row = 1 + ow * 4
+    alpha = [raw[r * row + 4 + c * 4] for r in range(oh) for c in range(ow)]
+    assert {alpha[r * ow + c] for r in range(oh) for c in range(ow // 3)} == {0}  # land
+    assert {alpha[r * ow + c] for r in range(oh) for c in range(ow - ow // 4, ow)} == {255}
+
+
+def test_contours_keep_the_imported_values_on_mostly_land_grids(tmp_path: Path) -> None:
+    """Elevation grid, mostly land (median above sea level): a new guess would read it as
+    depths and draw the hills as water. The layer's ``values`` decide."""
+    import gzip
+
+    from logline.api.bathy import _build_contours
+
+    w, h = 30, 20  # land rising to +50 m on 2/3, sea to -18 m on the right third
+    vals = [(20 - c) * 2.5 if c < 20 else -(c - 19) * 2.0 for r in range(h) for c in range(w)]
+    tif = tmp_path / "grid.tif"
+    tif.write_bytes(make_tiff(vals, w, h))
+    fc = json.loads(gzip.decompress(_build_contours(tif, 5, "elevation")))
+    levels = {f["properties"]["depth"] for f in fc["features"]}
+    assert levels and max(levels) <= 20  # under water only: 5, 10, 15 (sea down to 18 m)
+
+
+def test_one_fixed_colour_scale_for_all_grids() -> None:
+    """A depth has the same colour in every grid, whatever the grid's own depth range."""
+    from logline.core.bathy import DEPTH_STOPS, depth_colour, map_image
+
+    assert depth_colour(-3) == depth_colour(0) == DEPTH_STOPS[0][1]
+    assert depth_colour(5) == DEPTH_STOPS[2][1] and depth_colour(4000) == DEPTH_STOPS[-1][1]
+
+    def pixel(right_depth: float) -> tuple[int, ...]:
+        w, h = 30, 20  # flat 10 m on the left, another depth on the right
+        vals = [-10.0 if c < 15 else -right_depth for r in range(h) for c in range(w)]
+        g = read_geotiff(make_tiff(vals, w, h))
+        image, _ = map_image(g, depths(g, "elevation")[0])
+        raw = zlib.decompress(image[33:-12][8:])
+        ow, oh = struct.unpack(">II", image[16:24])
+        i = (oh // 2) * (1 + ow * 4) + 1 + (ow // 6) * 4
+        return tuple(raw[i : i + 4])
+
+    assert pixel(3.0) == pixel(150.0)

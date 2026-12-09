@@ -29,13 +29,16 @@ from pydantic import TypeAdapter
 
 from logline import __version__
 from logline.config import AppConfig, ConfigError, SourceConfig
+from logline.core.ais import AisTargets
 from logline.core.boats import DEFAULT_BOATS, BoatSetup, NavSettings
 from logline.core.bus import (
+    TOPIC_AIS,
     TOPIC_HEALTH,
     TOPIC_NAV,
     TOPIC_RECORD,
     TOPIC_SAMPLE,
     TOPIC_SETTINGS,
+    TOPIC_SONAR,
     Bus,
 )
 from logline.core.chartdepth import ChartDepth
@@ -47,6 +50,9 @@ from logline.core.model import RawMessage
 from logline.core.nav import DEFAULT_STALE_AFTER, NavTracker
 from logline.core.quality import ValueChecker, apply_limits
 from logline.core.route import ActiveNav, Route, RoutePoint, Waypoint
+from logline.core.seamarks import SeamarkStore
+from logline.core.shore import DepthAreas
+from logline.core.sonar import SonarLines
 from logline.parsers.base import Parser
 from logline.plugins import Registry
 from logline.sources.base import Source
@@ -63,6 +69,7 @@ BACKOFF_MIN = 1.0
 BACKOFF_MAX = 30.0
 HEALTH_INTERVAL = 1.0
 NAV_INTERVAL = 0.5
+AIS_INTERVAL = 2.0
 TRACE_LEN = 200
 HISTORY_FLUSH_INTERVAL = 1.0
 HISTORY_PRUNE_INTERVAL = 3600.0
@@ -149,6 +156,9 @@ class Runtime:
         self.bus = Bus()
         self.latest = LatestValues()
         self.nav = NavTracker()
+        self.ais = AisTargets()
+        self.sonar = SonarLines()
+        self.ais_state: list[dict[str, Any]] = []
         data_dir = config.storage.data_dir
         self.rawlog = None if replay else RawLogWriter(data_dir / "raw")
         # Replay sessions get their own databases so they never mix with live records.
@@ -166,11 +176,16 @@ class Runtime:
         )
         # depth under the cursor, from the bathymetry grids (api/bathy.py)
         self.chart_depth = ChartDepth(settings_dir / "bathy.json", data_dir / "bathy")
+        # seamarks downloaded per area for offline use (api/seamarks.py)
+        self.seamarks = SeamarkStore(data_dir / "seamarks")
+        # their charted depth areas (dredged areas, harbour basins): depth readout fallback
+        self.depth_areas = DepthAreas(data_dir / "seamarks")
         self.charts = ChartLibrary(data_dir / "charts", self.registry.charts.values())
         self.boats: list[BoatSetup] = []
         self.nav_settings = config.nav
         self.active = ActiveNav()
         self._route: list[RoutePoint] | None = None  # points of what is active
+        self._active_name: str | None = None  # the name of the active route / waypoint
         self._seed_boats = False  # build(): the library is empty: write the defaults
         self.rawlog_errors = 0
         self.started_at: datetime | None = None
@@ -246,6 +261,7 @@ class Runtime:
         else:
             # Validate options even for disabled sources, so a bad config is caught early.
             source = self.registry.create_source(sc, self._handle_raw)
+            source.boat_position = self.boat_position
         if not sc.enabled:
             source = None
             health.state = SourceState.DISABLED
@@ -257,12 +273,17 @@ class Runtime:
         await self.records.open()
         await self.history.open()
         await asyncio.to_thread(self.charts.scan)
+        try:
+            await asyncio.to_thread(self.seamarks.load)
+        except Exception:
+            log.exception("seamarks in %s could not be read", self.seamarks.dir)
         if not self.replay:
             await self._seed_settings()
         await self._load_active()
         self.started_at = utc_now()
         self._spawn(self._health_loop(), "health")
         self._spawn(self._nav_loop(), "nav")
+        self._spawn(self._ais_loop(), "ais")
         self._spawn(self._history_loop(), "history")
         if self.rawlog:
             self._spawn(self._flush_loop(self.rawlog), "rawlog-flush")
@@ -327,7 +348,7 @@ class Runtime:
         if pipeline is None:  # source was just removed
             return
         pipeline.health.on_message(msg.received)
-        if self.rawlog:
+        if self.rawlog and pipeline.config.raw_log:
             try:
                 self.rawlog.write(msg)
             except Exception:
@@ -346,6 +367,13 @@ class Runtime:
             return
         pipeline.traces.append(Trace(msg.received, msg.data, len(samples), None))
         for sample in samples:
+            if sample.kind == "sonar":  # echo lines: for the sonar window, not channels
+                self.bus.publish(TOPIC_SONAR, self.sonar.add(sample))
+                continue
+            if sample.kind == "ais":  # other vessels: not channels of this boat
+                if not self._own_mmsi(sample.fields.get("mmsi")):
+                    self.ais.update(dict(sample.fields), msg.received, msg.source)
+                continue
             checked = pipeline.checker.apply(apply_limits(sample, pipeline.config.limits))
             pipeline.health.rejected = pipeline.checker.rejected
             pipeline.health.last_rejected = pipeline.checker.last_reason
@@ -438,13 +466,38 @@ class Runtime:
             route=self._route,
             leg=self.active.leg,
             stale_after=self.stale_after,
+            sources=[c.name for c in self.source_configs()],
         )
         self.nav.prune(self.nav_settings.track_minutes, now)
+        state["active"] = {
+            "kind": self.active.kind,
+            "id": self.active.id,
+            "name": self._active_name,
+            "reverse": self.active.reverse,
+        }
+        state["alarms"] = state["alarms"] + AisTargets.alarms(self.ais_state)
         navigation = state.get("navigation")
         if navigation and navigation["leg"] != self.active.leg and not self.replay:
             await self._save_active(self.active.model_copy(update={"leg": navigation["leg"]}))
         self.bus.publish(TOPIC_NAV, state)
         return state
+
+    async def _ais_loop(self) -> None:
+        while True:
+            await asyncio.sleep(AIS_INTERVAL)
+            try:
+                self.update_ais()
+            except Exception:
+                log.exception("AIS update failed")
+
+    def update_ais(self) -> list[dict[str, Any]]:
+        """Range, bearing and CPA of the AIS targets from the boat now; published."""
+        s = self.nav_settings
+        self.ais_state = self.ais.snapshot(
+            self.data_now(), self.nav.state.get("boat"), s.ais_cpa_nm, s.ais_tcpa_min
+        )
+        self.bus.publish(TOPIC_AIS, self.ais_state)
+        return self.ais_state
 
     # --- queries ---------------------------------------------------------------
 
@@ -569,6 +622,17 @@ class Runtime:
 
     # --- boats & navigation settings ---------------------------------------------
 
+    def boat_position(self) -> tuple[float, float] | None:
+        """The boat's last position (for sources asking for data around it)."""
+        b = self.nav.state.get("boat") or {}
+        lat, lon = b.get("lat"), b.get("lon")
+        return (lat, lon) if lat is not None and lon is not None else None
+
+    def _own_mmsi(self, mmsi: object) -> bool:
+        """Our own transponder, as other receivers (internet AIS) report it."""
+        boat = self.active_boat
+        return bool(boat and boat.mmsi and str(mmsi) == boat.mmsi.lstrip("0"))
+
     @property
     def active_boat(self) -> BoatSetup | None:
         return next((b for b in self.boats if b.id == self.nav_settings.active_boat), None)
@@ -639,6 +703,14 @@ class Runtime:
         """The points of the active route or waypoint (None: nothing / it is gone)."""
         a = self.active
         self._route = None
+        self._active_name = None
+        if a.kind == "position" and a.lat is not None and a.lon is not None:
+            self._active_name = a.name or "position"
+            self._route = [
+                self._start_point(),
+                RoutePoint(name=self._active_name, lat=a.lat, lon=a.lon),
+            ]
+            return
         if a.kind is None or a.id is None:
             return
         try:
@@ -650,10 +722,12 @@ class Runtime:
             await self._save_active(ActiveNav())
             return
         if a.kind == "route":
-            points = Route.model_validate(rec.data).points
-            self._route = list(reversed(points)) if a.reverse else points
+            route = Route.model_validate(rec.data)
+            self._active_name = route.name
+            self._route = list(reversed(route.points)) if a.reverse else route.points
         else:
             wp = Waypoint.model_validate(rec.data)
+            self._active_name = wp.name
             start = self._start_point()
             self._route = [start, RoutePoint(name=wp.name, lat=wp.lat, lon=wp.lon)]
 
@@ -671,13 +745,32 @@ class Runtime:
         self.bus.publish(TOPIC_SETTINGS, {"doc": "active"})
 
     async def activate(
-        self, kind: str | None, record_id: str | None, leg: int = 1, reverse: bool = False
+        self,
+        kind: str | None,
+        record_id: str | None,
+        leg: int = 1,
+        reverse: bool = False,
+        point: tuple[float, float, str] | None = None,
     ) -> ActiveNav:
-        """Navigate along a route (from ``leg``), to a waypoint, or stop (kind None)."""
+        """Navigate along a route (from ``leg``), to a waypoint, to a position (kind
+        "position", ``point`` = lat, lon, name) or stop (kind None)."""
         if self.replay:
             raise ReadOnlyError("navigation cannot be changed in replay mode")
         if kind is None:
             active = ActiveNav()
+        elif kind == "position":
+            if point is None:
+                raise ConfigError("a go-to position needs lat and lon")
+            if self.nav.state.get("boat", {}).get("lat") is None:
+                raise ConfigError("no current position: a go-to starts at the boat")
+            lat, lon, name = point
+            active = ActiveNav(
+                kind="position",
+                lat=lat,
+                lon=lon,
+                name=name or "position",
+                started=isoformat(utc_now()),
+            )
         else:
             try:
                 rec = await self.records.get(record_id or "")

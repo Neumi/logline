@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logline — Sonar</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="sonar-page">
+    <div class="row tight sonar-bar">
+      <label>Sonar <select id="sonar-source"></select></label>
+      <label>Range <select id="sonar-range">
+        <option value="auto">auto</option><option value="5">5 m</option><option value="10">10 m</option>
+        <option value="20">20 m</option><option value="50">50 m</option><option value="100">100 m</option>
+        <option value="full">all</option></select></label>
+      <label title="Lifts the weak echoes (fish, soft bottom)">Gain <input id="sonar-gain" type="range" min="0.6" max="3" step="0.1"></label>
+      <label><input id="sonar-line" type="checkbox"> bottom line</label>
+      <span class="spacer"></span>
+      <span class="muted small">Depth for the boat: Settings → Data sources → the sonar's parser options (speed of sound, smoothing)</span>
+    </div>
+    <div id="sonar" class="sonar-host"></div>
+  </main>
+  <script type="module" src="/static/sonarpage.js"></script>
+</body>
+</html>

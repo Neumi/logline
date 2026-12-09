@@ -18,15 +18,25 @@ router = APIRouter(prefix="/api")
 def _describe(cls: type[Any]) -> dict[str, Any]:
     return {
         "doc": inspect.cleandoc(cls.__doc__) if cls.__doc__ else "",  # own docstring only
+        "title": getattr(cls, "title", ""),
         "schema": cls.Options.model_json_schema(),
     }
+
+
+def _source_order(sources: dict[str, type[Any]]) -> list[tuple[str, type[Any]]]:
+    order = list(sources)
+    return sorted(sources.items(), key=lambda kc: (
+        kc[0].startswith("sim-"), order.index(kc[0]) if kc[0].startswith("sim-") else 0, kc[0]
+    ))  # fmt: skip
 
 
 @router.get("/plugins")
 async def plugins(rt: RuntimeDep) -> dict[str, Any]:
     """Available source kinds and parsers with JSON schemas of their options (for forms)."""
     return {
-        "sources": {k: _describe(c) for k, c in sorted(rt.registry.sources.items())},
+        # real connections by name, then the simulated devices in the order they are
+        # registered (as on board: GPS, compass, echo sounder, …)
+        "sources": {k: _describe(c) for k, c in _source_order(rt.registry.sources)},
         "parsers": {k: _describe(c) for k, c in sorted(rt.registry.parsers.items())},
         "source_config_schema": SourceConfig.model_json_schema(),
     }

@@ -1,57 +1,105 @@
 // Chart page: the plotter. A Leaflet map centred on the boat (follow mode) with its hull
-// or symbol turned to the heading, heading and COG lines, the live track; chart layers,
-// seamarks, overlays and depth grids; waypoints, routes and drawings; the instruments
-// and the navigation to the active waypoint in the sidebar. Everything about the boat
-// comes from the server's navigation state (topic "nav", core/nav.py).
-import { $, api, fmt, fmtAge, fmtDeg, fmtDuration, fmtEta, fmtLatLon, fmtNm, h, initPage, onInfo, onLive, store, toast } from "/static/common.js";
+// or symbol turned to the heading, heading and COG lines, the live track, range rings and
+// the AIS targets around; chart layers, seamarks, overlays and depth grids; waypoints,
+// routes and drawings. Right-click (long press) anywhere for the navigation tools: go to
+// a position, waypoints, plan / extend / change routes, follow them from any point.
+// The side panel holds the instruments (windows the skipper chooses, widgets.js) and the
+// route list. Everything about the boat comes from the server's navigation state (topic
+// "nav", core/nav.py).
+import { $, api, fmt, fmtDeg, fmtDuration, fmtLatLon, fmtNm, h, initPage, onInfo, onLive, store, toast } from "/static/common.js";
 import { hullLatLon, rangeBearing } from "/static/geo.js";
-import { INSTRUMENTS } from "/static/instdefs.js";
 import { WORLD_MAP, initBasemap, legendsEl, loadBathy, worldMap } from "/static/basemap.js";
+import { createBoard, loadLayout, saveLayout } from "/static/widgets.js";
+import { closeMenu, showMenu } from "/static/ctxmenu.js";
+import { createAisLayer } from "/static/ais.js";
+import { createSeamarkLayer, markPopup, markTitle } from "/static/seamarks.js";
+import { createShoreLayer } from "/static/shore.js";
 
 const L = window.L;
 const M_PER_NM = 1852;
-const SEAMARKS = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
 const enc = encodeURIComponent;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const storedJson = (k, fallback) => { try { return JSON.parse(store.get(k, "null")) ?? fallback; } catch { return fallback; } };
 
 const st = {
   settings: null,
   boat: null, // the boat setup (Settings → Boat)
   nav: null, // the last navigation state
+  ais: [], // the AIS targets around
   active: { kind: null, id: null },
   follow: store.get("chart.follow", "1") === "1",
+  rings: store.get("chart.rings", "0") === "1",
+  panel: store.get("chart.panel", "1") === "1",
+  sideTab: store.get("chart.sideTab", "inst"),
   tool: null, // "ruler" | "waypoint" | "route" | "edit"
   waypoints: [],
   routes: [],
+  selected: null, // the route opened in the route list
+  hidden: new Set(storedJson("chart.hiddenRoutes", [])), // routes not drawn on the chart
+  planSpeed: Number(store.get("chart.planSpeed", "5")) || 5,
+  filter: "",
+  markHits: [], // seamarks found by name (route panel search)
   trackTimes: [],
   lastFix: null,
   centered: false,
+  cursor: null, // the last position of the mouse on the chart
 };
 
 // ---------- map ----------
 if (L.PM) L.PM.setOptIn(true); // drawing/editing only on layers that ask for it
-const view = (() => { try { return JSON.parse(store.get("chart.view", "null")); } catch { return null; } })();
+const view = storedJson("chart.view", null);
+// a remembered view is kept when not following the boat (no jump back to it on reload)
+if (view && !st.follow) st.centered = true;
 const map = L.map("map", { zoomControl: true, worldCopyJump: true, pmIgnore: false })
   .setView(view ? [view.lat, view.lon] : [54.5, 10.25], view?.z ?? 13);
 map.on("moveend", () => {
   const c = map.getCenter();
   store.set("chart.view", JSON.stringify({ lat: c.lat, lon: c.lng, z: map.getZoom() }));
 });
+map.on("movestart zoomstart", closeMenu);
 const layerControl = L.control.layers({}, {}, { position: "topright", collapsed: true }).addTo(map);
 L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
 const LegendControl = L.Control.extend({ onAdd: () => legendsEl });
+// the navigation tools (index.html) as a column of buttons on the left, under the zoom
+const ToolsControl = L.Control.extend({
+  onAdd() {
+    const el = $("toolbar");
+    L.DomEvent.disableClickPropagation(el);
+    L.DomEvent.disableScrollPropagation(el);
+    return el;
+  },
+});
+new ToolsControl({ position: "topleft" }).addTo(map);
 new LegendControl({ position: "topright" }).addTo(map);
 initBasemap(map, layerControl);
+// the downloaded shoreline (offline): land, inland water, piers, fairways (shore.js)
+const shore = createShoreLayer(map);
+shore.layer.addTo(map);
+layerControl.addOverlay(shore.layer, "Shoreline (downloaded)");
 map.createPane("charts").style.zIndex = 340; // nautical charts: over the background
 map.createPane("seamarks").style.zIndex = 360; // over charts and depth grids
 map.createPane("track").style.zIndex = 420;
 map.createPane("routes").style.zIndex = 450;
+map.createPane("seamarkobj").style.zIndex = 590; // downloaded seamarks: under waypoints (600)
+map.createPane("ais").style.zIndex = 620;
 map.createPane("boat").style.zIndex = 640; // over waypoints (markers: 600)
 
-// ---------- background, seamarks, charts, overlays ----------
-let background = null, seamarks = null;
+const wrapLon = (lon) => ((lon + 540) % 360) - 180;
+const pt = (ll, name = "") => ({ name, lat: ll.lat, lon: wrapLon(ll.lng ?? ll.lon) });
+const hasFix = () => st.nav?.boat?.lat != null;
+const boatPt = () => ({ name: "Start", lat: st.nav.boat.lat, lon: st.nav.boat.lon });
+const stop = (e) => { L.DomEvent.stopPropagation(e); if (e.originalEvent) L.DomEvent.preventDefault(e.originalEvent); };
+const menuAt = (e) => [e.originalEvent?.clientX ?? 100, e.originalEvent?.clientY ?? 100];
+const legNm = (a, b) => rangeBearing(a.lat, a.lon, b.lat, b.lon).range / M_PER_NM;
+const pathNm = (pts) => pts.slice(1).reduce((s, p, i) => s + legNm(pts[i], p), 0);
+
+// ---------- background, charts, overlays ----------
+// No map tiles from the internet: the background is the built-in world map or a tile set
+// on this computer (core/boats.py drops online addresses); seamarks are the downloaded
+// vector objects (seamarks.js, shore.js)
+let background = null;
 async function applySettings(s) {
-  const changed = !st.settings || st.settings.tile_url !== s.tile_url || st.settings.seamarks !== s.seamarks;
+  const changed = !st.settings || st.settings.tile_url !== s.tile_url;
   const trackChanged = st.settings?.track_minutes !== s.track_minutes;
   st.settings = s;
   if (trackChanged) loadTrack();
@@ -59,16 +107,9 @@ async function applySettings(s) {
   if (background) map.removeLayer(background);
   background = null;
   if (s.tile_url === WORLD_MAP) background = await worldMap();
-  else if (s.tile_url) {
-    background = L.tileLayer(s.tile_url, { maxZoom: 20, maxNativeZoom: 19,
-      attribution: s.tile_url.includes("openstreetmap") ? "© OpenStreetMap contributors" : "" });
-  }
+  else if (s.tile_url && !/^https?:/i.test(s.tile_url)) background = L.tileLayer(s.tile_url, { maxZoom: 20, maxNativeZoom: 19 });
   background?.addTo(map);
-  if (seamarks) { layerControl.removeLayer(seamarks); map.removeLayer(seamarks); seamarks = null; }
-  if (s.seamarks) {
-    seamarks = L.tileLayer(SEAMARKS, { pane: "seamarks", maxZoom: 20, maxNativeZoom: 18, attribution: "Seamarks © OpenSeaMap" }).addTo(map);
-    layerControl.addOverlay(seamarks, "Seamarks (OpenSeaMap)");
-  }
+  shore.setBase(!s.tile_url || s.tile_url === WORLD_MAP); // a tile set has its own sea
 }
 
 const chartLayers = new Map();
@@ -123,6 +164,25 @@ const boatLayers = {
 };
 layerControl.addOverlay(boatLayers.track, "Boat track");
 
+// the target of a go-to position (no waypoint of its own)
+const targetMark = L.marker([0, 0], { pane: "routes", keyboard: false,
+  icon: L.divIcon({ className: "", iconSize: [18, 18], iconAnchor: [9, 9], html: '<div class="goto-mark"></div>' }) });
+targetMark.on("contextmenu click", (e) => {
+  stop(e);
+  const a = st.active;
+  showMenu(...menuAt(e), [
+    { label: "Save as waypoint", action: async () => {
+      try {
+        const w = await addWaypoint(a.lat, a.lon, { name: a.name && a.name !== "Go-to point" ? a.name : nextWaypointName() });
+        await activate("waypoint", w.id);
+      } catch (err) { toast(err.message, "bad"); }
+    } },
+    { label: "Copy position", action: () => copyText(fmtLatLon(a.lat, a.lon)) },
+    "-",
+    { label: "Stop navigation", danger: true, action: stopNav },
+  ], h("div", {}, h("b", {}, a.name || "Go-to point"), h("div", { class: "mono small" }, fmtLatLon(a.lat, a.lon))));
+});
+
 /** The point `nm` nautical miles from lat/lon on bearing `brg` (great circle). */
 function destination(lat, lon, brg, nm) {
   const d = nm / 3440.065, t = (brg * Math.PI) / 180, p1 = (lat * Math.PI) / 180, l1 = (lon * Math.PI) / 180;
@@ -134,9 +194,13 @@ const metresPerPixel = (lat) => (40075016.686 * Math.cos((lat * Math.PI) / 180))
 
 function drawBoat() {
   const b = st.nav?.boat;
+  const n = st.nav?.navigation;
+  if (st.active.kind === "position" && st.active.lat != null) targetMark.setLatLng([st.active.lat, st.active.lon]).addTo(map);
+  else targetMark.remove();
   if (!b || b.lat == null || b.lon == null) {
-    for (const k of ["heading", "cog"]) boatLayers[k].setLatLngs([]);
+    for (const k of ["heading", "cog", "toWpt"]) boatLayers[k].setLatLngs([]);
     map.getContainer().classList.add("no-fix");
+    drawRings();
     return;
   }
   map.getContainer().classList.remove("no-fix");
@@ -158,10 +222,39 @@ function drawBoat() {
   boatLayers.cog.setLatLngs(cogNm > 0 ? [pos, destination(b.lat, b.lon, b.cog, cogNm)] : []);
   const headNm = Math.max(cogNm * 1.5, (60 * metresPerPixel(b.lat)) / M_PER_NM);
   boatLayers.heading.setLatLngs(b.heading != null ? [pos, destination(b.lat, b.lon, b.heading, headNm)] : []);
-  const n = st.nav.navigation;
   boatLayers.toWpt.setLatLngs(n ? [pos, [n.to_lat, n.to_lon]] : []);
+  drawRings();
 }
 map.on("zoomend", drawBoat);
+
+// ---------- range rings ----------
+const ringLayer = L.layerGroup().addTo(map);
+const NICE = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100];
+let ringKey = "";
+function drawRings() {
+  const b = st.nav?.boat;
+  if (!st.rings || b?.lat == null) { ringLayer.clearLayers(); ringKey = ""; return; }
+  const size = map.getSize();
+  const spanNm = (Math.min(size.x, size.y) * metresPerPixel(b.lat)) / M_PER_NM;
+  const step = NICE.find((x) => x >= spanNm / 7) ?? 100;
+  const key = `${b.lat.toFixed(5)},${b.lon.toFixed(5)},${step}`;
+  if (key === ringKey) return;
+  ringKey = key;
+  ringLayer.clearLayers();
+  for (let k = 1; k <= 3; k++) {
+    const r = k * step;
+    ringLayer.addLayer(L.circle([b.lat, b.lon], { pane: "track", radius: r * M_PER_NM, color: "#e6edf3", weight: 1, opacity: 0.55, dashArray: "2 6", fill: false, interactive: false }));
+    ringLayer.addLayer(L.marker(destination(b.lat, b.lon, 0, r), { pane: "track", interactive: false, keyboard: false,
+      icon: L.divIcon({ className: "ring-label", iconSize: [60, 14], iconAnchor: [30, 7], html: `<span>${+r.toFixed(2)} nm</span>` }) }));
+  }
+}
+function setRings(on) {
+  st.rings = on;
+  store.set("chart.rings", on ? "1" : "0");
+  $("t-rings").classList.toggle("on", on);
+  ringKey = "";
+  drawRings();
+}
 
 function follow() {
   const b = st.nav?.boat;
@@ -205,72 +298,124 @@ function extendTrack(nav) {
   }
 }
 
-// ---------- sidebar: instruments, position, navigation ----------
-const tiles = INSTRUMENTS.map((d) => {
-  const value = h("div", { class: "inst-value" }, "—");
-  const sub = h("div", { class: "inst-sub muted" });
-  const el = h("div", { class: `inst inst-${d.id}`, title: d.title },
-    h("div", { class: "inst-label" }, d.label, h("span", { class: "inst-unit" }, d.unit)), value, sub);
-  return { d, el, value, sub };
+// ---------- AIS ----------
+const aisView = createAisLayer(map, { pane: "ais" });
+aisView.layer.addTo(map);
+layerControl.addOverlay(aisView.layer, "AIS targets");
+function applyAis(targets) {
+  st.ais = targets || [];
+  aisView.update(st.ais, st.settings?.heading_line_minutes ?? 6);
+}
+
+// ---------- seamarks (downloaded for offline use) ----------
+const smView = createSeamarkLayer(map, {
+  pane: "seamarkobj",
+  onClick: (m, e) => {
+    if (toolClick(L.latLng(m.lat, m.lon), markTitle(m))) return;
+    openMarkPopup(m);
+  },
+  onMenu: (m, e) => { stop(e); seamarkMenu(m, e); },
+  hasOutlineName: (id) => shore.hasOutlineName(id), // the name is on the area's outline
 });
-$("instruments").replaceChildren(...tiles.map((t) => t.el));
-
-function renderSide() {
-  const n = st.nav;
-  for (const t of tiles) {
-    const v = t.d.value(n);
-    t.value.textContent = v == null ? "—" : t.d.text(v);
-    t.sub.textContent = t.d.sub ? t.d.sub(n) : "";
-    t.el.classList.toggle("missing", v == null);
-  }
-  const shallow = n?.alarms?.some((a) => a.id === "shallow");
-  tiles.find((t) => t.d.id === "depth").el.classList.toggle("alarm", !!shallow);
-  const b = n?.boat;
-  $("position").replaceChildren(
-    h("div", {}, b?.lat != null ? fmtLatLon(b.lat, b.lon) : "no position"),
-    h("div", { class: `small state-${n?.fix_state ?? "nodata"}` }, n?.fix ? `fix ${fmtAge(n.fix)} ago` : "no fix"));
-  renderNavbox();
-  renderAlarms();
+smView.layer.addTo(map);
+layerControl.addOverlay(smView.layer, "Seamarks (downloaded)");
+function markActions(m) {
+  return [
+    h("button", { class: "primary", disabled: !hasFix(), onclick: () => goToPosition(m, markTitle(m)) }, "Go to"),
+    h("button", { onclick: () => saveMarkAsWaypoint(m) }, "Save as waypoint"),
+  ];
+}
+function openMarkPopup(m) {
+  L.popup({ minWidth: 240, maxWidth: 320, offset: [0, -14] }).setLatLng([m.lat, m.lon])
+    .setContent(markPopup(m, { fromBoat: rangeFromBoat(m.lat, m.lon)?.replace(" from the boat", ""), actions: markActions(m) })).openOn(map);
+}
+const SYMBOL_OF = { harbour: "harbour", small_craft_facility: "harbour", anchorage: "anchor", anchor_berth: "anchor", wreck: "danger", rock: "danger", obstruction: "danger", buoy_isolated_danger: "danger" };
+async function saveMarkAsWaypoint(m) {
+  try {
+    await addWaypoint(m.lat, m.lon, { name: markTitle(m).slice(0, 100), symbol: SYMBOL_OF[m.type] || "mark",
+      notes: [m.type_name, m.light?.text].filter(Boolean).join(" · ") });
+    map.closePopup();
+    toast(`Waypoint ${markTitle(m)} saved.`);
+  } catch (e) { toast(e.message, "bad"); }
+}
+function seamarkMenu(m, e) {
+  const building = st.tool === "route";
+  const title = markTitle(m);
+  showMenu(...menuAt(e), [
+    building ? { label: `Add ${title} to the route`, primary: true, action: () => addDraftPoint(L.latLng(m.lat, m.lon), title) } : null,
+    building ? "-" : null,
+    { label: "Go to", primary: !building, disabled: !hasFix(), action: () => goToPosition(m, title) },
+    { label: "Details…", action: () => openMarkPopup(m) },
+    "-",
+    building ? null : { label: "New route from here", action: () => startRoute([pt(m, title)]) },
+    building ? null : { label: "Route from the boat to here", disabled: !hasFix(), action: () => startRoute([boatPt(), pt(m, title)]) },
+    { label: "Save as waypoint", action: () => saveMarkAsWaypoint(m) },
+    { label: "Measure from here", action: () => startRuler(L.latLng(m.lat, m.lon)) },
+    { label: "Copy position", action: () => copyText(fmtLatLon(m.lat, m.lon)) },
+  ], h("div", {}, h("b", {}, title), h("div", { class: "small muted" }, [m.type_name, m.light?.text].filter(Boolean).join(" · ")),
+    rangeFromBoat(m.lat, m.lon) ? h("div", { class: "small muted" }, rangeFromBoat(m.lat, m.lon)) : null));
+}
+let markSearch = null;
+function searchMarks() {
+  clearTimeout(markSearch);
+  if (st.filter.length < 2) { st.markHits = []; return; }
+  markSearch = setTimeout(async () => {
+    st.markHits = await api(`/api/seamarks/search?q=${enc(st.filter)}&limit=20`).catch(() => []);
+    renderPanel();
+  }, 250);
 }
 
-function navRow(label, value, title) {
-  return h("div", { class: "nav-row", title }, h("span", { class: "muted" }, label), h("b", {}, value));
+// ---------- side panel: instruments (windows) and routes ----------
+const SIDE_KEY = "chart.side.layout.v1";
+const SIDE_DEFAULT = [
+  { id: "sog" }, { id: "cog" }, { id: "heading" }, { id: "stw" }, { id: "depth" }, { id: "aws" },
+  { id: "tws" }, { id: "twd" }, { id: "position", size: "m" }, { id: "navbox", size: "m" },
+];
+const board = createBoard($("side-board"), {
+  items: loadLayout(SIDE_KEY, SIDE_DEFAULT), compact: true,
+  onChange: (items) => saveLayout(SIDE_KEY, items),
+});
+const boardCtx = () => ({ nav: st.nav, ais: st.ais, settings: st.settings });
+$("side-edit").addEventListener("click", () => {
+  board.setEditing(!board.editing);
+  board.update(boardCtx());
+  $("side-edit").textContent = board.editing ? "Done" : "Edit";
+  $("side-edit").classList.toggle("primary", board.editing);
+  $("side-board").after(...(board.editing ? [resetButton()] : []));
+  if (!board.editing) document.querySelector(".side-reset")?.remove();
+});
+function resetButton() {
+  return h("button", { class: "side-reset small", onclick: () => {
+    if (!confirm("Back to the standard windows of this panel?")) return;
+    saveLayout(SIDE_KEY, SIDE_DEFAULT);
+    board.setItems(SIDE_DEFAULT);
+    board.update(boardCtx());
+  } }, "Reset to the standard windows");
 }
-function renderNavbox() {
-  const n = st.nav?.navigation;
-  const box = $("navbox");
-  if (!n || !st.active.kind) {
-    box.replaceChildren(h("h3", {}, "Navigation"),
-      h("p", { class: "muted small" }, "Not navigating. Click a waypoint or a route on the chart to go there, or plan one with ",
-        h("b", {}, "+ Route"), " or on the ", h("a", { href: "/routes" }, "Routes"), " page."));
-    return;
-  }
-  const route = st.active.kind === "route" ? st.routes.find((r) => r.id === st.active.id) : null;
-  const xte = n.xte == null ? "—" : `${fmtNm(Math.abs(n.xte))} ${n.xte > 0 ? "▶ S" : n.xte < 0 ? "◀ P" : ""}`;
-  const steer = n.steer == null ? "—" : `${Math.abs(Math.round(n.steer))}° ${n.steer >= 0 ? "to stbd" : "to port"}`;
-  box.replaceChildren(
-    h("h3", {}, route ? `Route: ${route.name}` : "Go to waypoint"),
-    h("div", { class: "nav-to" }, h("span", { class: "muted" }, "To "), h("b", {}, n.to),
-      route ? h("span", { class: "muted" }, ` · leg ${n.leg}/${n.legs}`) : null),
-    navRow("DTW", fmtNm(n.dtw), "Distance to the waypoint"),
-    navRow("BTW", fmtDeg(n.btw), "Bearing to the waypoint (true)"),
-    navRow("XTE", xte, "Cross-track error: off the planned leg, to starboard (S) or port (P)"),
-    navRow("Steer", steer, "Turn this much to head for the waypoint (from COG)"),
-    navRow("VMG", n.vmg == null ? "—" : `${fmt(n.vmg, 1)} kn`, "Velocity made good towards the waypoint"),
-    navRow("TTG", fmtDuration(n.ttg_s), "Time to go at the current VMG"),
-    navRow("ETA", fmtEta(n.eta), "Arrival at the waypoint"),
-    route ? navRow("Remaining", fmtNm(n.remaining), "To the end of the route") : null,
-    route ? navRow("ETA end", fmtEta(n.eta_final), "At the current speed over ground") : null,
-    h("div", { class: "row" },
-      route ? h("button", { title: "Back to the previous waypoint", onclick: () => nextLeg(-1), disabled: n.leg <= 1 }, "◀") : null,
-      route ? h("button", { title: "Skip to the next waypoint", onclick: () => nextLeg(1), disabled: n.leg >= n.legs }, "Next ▶") : null,
-      h("span", { class: "spacer" }),
-      h("button", { class: "danger", onclick: stopNav }, "Stop")));
+
+function showSide(tab, { open = true } = {}) {
+  st.sideTab = tab;
+  store.set("chart.sideTab", tab);
+  $("side-board").hidden = tab !== "inst";
+  $("side-edit").hidden = tab !== "inst";
+  $("route-panel").hidden = tab !== "routes";
+  if (tab !== "inst" && board.editing) $("side-edit").click();
+  $("tab-inst").classList.toggle("on", tab === "inst");
+  $("tab-routes").classList.toggle("on", tab === "routes");
+  if (open && !st.panel) setPanel(true);
+  if (tab === "routes") renderPanel();
+}
+function setPanel(open) {
+  st.panel = open;
+  store.set("chart.panel", open ? "1" : "0");
+  document.querySelector("main.plotter").classList.toggle("side-hidden", !open);
+  $("t-panel").classList.toggle("on", open);
+  setTimeout(() => map.invalidateSize(), 0);
 }
 
 function renderAlarms() {
   const alarms = st.nav?.alarms || [];
-  $("alarms").replaceChildren(...alarms.map((a) => h("div", { class: `alarm alarm-${a.id}` }, a.text)));
+  $("alarms").replaceChildren(...alarms.map((a) => h("div", { class: `alarm alarm-${a.id.startsWith("ais") ? "ais" : a.id}` }, a.text)));
 }
 
 function applyNav(nav) {
@@ -279,7 +424,8 @@ function applyNav(nav) {
   extendTrack(nav);
   drawBoat();
   follow();
-  renderSide();
+  board.update(boardCtx());
+  renderAlarms();
 }
 
 // ---------- navigation ----------
@@ -287,25 +433,30 @@ async function loadActive() {
   st.active = await api("/api/navigate");
   renderWaypoints();
   renderRoutes();
-  renderSide();
+  renderPanel();
+  drawBoat();
 }
 async function activate(kind, id, opts = {}) {
   try {
-    const r = await api("/api/navigate", { method: "PUT", body: { kind, id, leg: opts.leg ?? 1, reverse: !!opts.reverse } });
+    const r = await api("/api/navigate", { method: "PUT", body: {
+      kind, id, leg: opts.leg ?? 1, reverse: !!opts.reverse, lat: opts.lat, lon: opts.lon, name: opts.name ?? "" } });
     st.active = r.active;
-    if (r.navigation && st.nav) st.nav.navigation = r.navigation;
+    if (st.nav) st.nav.navigation = r.navigation;
     map.closePopup();
     renderWaypoints();
     renderRoutes();
-    renderSide();
+    renderPanel();
     drawBoat();
   } catch (e) { toast(e.message, "bad"); }
 }
-async function nextLeg(step) {
-  try { await api(`/api/navigate/next?step=${step}`, { method: "POST" }); }
-  catch (e) { toast(e.message, "bad"); }
-}
+function goToPosition(ll, name = "Go-to point") { return activate("position", null, { lat: ll.lat, lon: wrapLon(ll.lng ?? ll.lon), name }); }
 function stopNav() { activate(null, null); }
+const isActive = (kind, id) => st.active.kind === kind && st.active.id === id;
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast(`Copied: ${text}`); }
+  catch { prompt("Copy:", text); }
+}
 
 // ---------- waypoints ----------
 const wptLayer = L.layerGroup().addTo(map);
@@ -315,50 +466,86 @@ const wptFields = (w) => ({ name: w.name, lat: w.lat, lon: w.lon, symbol: w.symb
 async function loadWaypoints() {
   st.waypoints = await api("/api/waypoints");
   renderWaypoints();
+  renderPanel();
 }
 function wptIcon(w) {
-  const active = st.active.kind === "waypoint" && st.active.id === w.id;
   return L.divIcon({ className: "", iconSize: [16, 16], iconAnchor: [8, 8],
-    html: `<div class="wpt wpt-${w.symbol}${active ? " active" : ""}"></div>` });
+    html: `<div class="wpt wpt-${w.symbol}${isActive("waypoint", w.id) ? " active" : ""}"></div>` });
 }
 function renderWaypoints() {
   wptLayer.clearLayers();
   for (const w of st.waypoints) {
     const m = L.marker([w.lat, w.lon], { icon: wptIcon(w), draggable: true, title: w.name, autoPan: true })
-      .bindTooltip(esc(w.name), { permanent: true, direction: "right", offset: [8, 0], className: "wpt-label" })
-      .bindPopup(() => wptPopup(w), { minWidth: 220 });
+      .bindTooltip(esc(w.name), { permanent: true, direction: "right", offset: [8, 0], className: "wpt-label" });
+    m.on("click", (e) => {
+      if (toolClick(m.getLatLng(), w.name)) return;
+      openWptPopup(w, e.latlng);
+    });
+    m.on("contextmenu", (e) => { stop(e); wptMenu(w, e); });
     m.on("dragend", async () => {
       const ll = m.getLatLng();
-      try { await api(`/api/waypoints/${enc(w.id)}`, { method: "PUT", body: { ...wptFields(w), lat: ll.lat, lon: ll.lng } }); }
+      try { await api(`/api/waypoints/${enc(w.id)}`, { method: "PUT", body: { ...wptFields(w), lat: ll.lat, lon: wrapLon(ll.lng) } }); }
       catch (e) { toast(e.message, "bad"); loadWaypoints(); }
     });
     wptLayer.addLayer(m);
   }
 }
+function openWptPopup(w, ll) {
+  L.popup({ minWidth: 220, offset: [0, -2] }).setLatLng(ll || [w.lat, w.lon]).setContent(wptPopup(w)).openOn(map);
+}
+function rangeFromBoat(lat, lon) {
+  const b = st.nav?.boat;
+  if (b?.lat == null) return null;
+  const rb = rangeBearing(b.lat, b.lon, lat, lon);
+  return `${fmtNm(rb.range / M_PER_NM)} · ${fmtDeg(rb.bearing)} from the boat`;
+}
 function wptPopup(w) {
   const name = h("input", { type: "text", value: w.name, maxlength: 100 });
   const symbol = h("select", {}, ["mark", "anchor", "harbour", "danger", "fuel", "diamond"].map((s) =>
     h("option", { value: s, selected: s === w.symbol }, s)));
-  const from = st.nav?.boat;
-  const rb = from?.lat != null ? rangeBearing(from.lat, from.lon, w.lat, w.lon) : null;
-  const active = st.active.kind === "waypoint" && st.active.id === w.id;
+  const notes = h("textarea", { rows: 2, placeholder: "Notes", style: { color: "#222", background: "#fff", fontFamily: "inherit" } }, w.notes || "");
+  const rb = rangeFromBoat(w.lat, w.lon);
   return h("div", { class: "popup-form" },
     h("div", { class: "row tight" }, name, symbol),
     h("div", { class: "mono small" }, fmtLatLon(w.lat, w.lon)),
-    rb ? h("div", { class: "small muted" }, `${fmtNm(rb.range / M_PER_NM)} · ${fmtDeg(rb.bearing)} from the boat`) : null,
+    rb ? h("div", { class: "small muted" }, rb) : null,
+    notes,
     h("div", { class: "row tight" },
-      active ? h("button", { onclick: stopNav }, "Stop")
+      isActive("waypoint", w.id) ? h("button", { onclick: stopNav }, "Stop")
         : h("button", { class: "primary", onclick: () => activate("waypoint", w.id) }, "Go to"),
       h("button", { onclick: async () => {
-        try { await api(`/api/waypoints/${enc(w.id)}`, { method: "PUT", body: { ...wptFields(w), name: name.value.trim() || w.name, symbol: symbol.value } }); map.closePopup(); }
-        catch (e) { toast(e.message, "bad"); }
+        try {
+          await api(`/api/waypoints/${enc(w.id)}`, { method: "PUT", body: { ...wptFields(w), name: name.value.trim() || w.name, symbol: symbol.value, notes: notes.value } });
+          map.closePopup();
+        } catch (e) { toast(e.message, "bad"); }
       } }, "Save"),
-      h("button", { class: "danger", onclick: async () => {
-        if (!confirm(`Delete waypoint ${w.name}?`)) return;
-        try { await api(`/api/waypoints/${enc(w.id)}`, { method: "DELETE" }); map.closePopup(); }
-        catch (e) { toast(e.message, "bad"); }
-      } }, "Delete")));
+      h("button", { class: "danger", onclick: () => deleteWaypoint(w) }, "Delete")));
 }
+async function deleteWaypoint(w) {
+  if (!confirm(`Delete waypoint ${w.name}?`)) return;
+  try { await api(`/api/waypoints/${enc(w.id)}`, { method: "DELETE" }); map.closePopup(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+function wptMenu(w, e) {
+  const building = st.tool === "route";
+  showMenu(...menuAt(e), [
+    building ? { label: `Add ${w.name} to the route`, primary: true, action: () => addDraftPoint(L.latLng(w.lat, w.lon), w.name) } : null,
+    building ? "-" : null,
+    isActive("waypoint", w.id) ? { label: "Stop going there", action: stopNav }
+      : { label: "Go to", primary: !building, disabled: !hasFix(), action: () => activate("waypoint", w.id) },
+    { label: "Edit…", action: () => openWptPopup(w) },
+    "-",
+    { label: "New route from here", action: () => startRoute([pt(w, w.name)]) },
+    { label: "Route from the boat to here", disabled: !hasFix(), action: () => startRoute([boatPt(), pt(w, w.name)]) },
+    { label: "Measure from here", action: () => startRuler(L.latLng(w.lat, w.lon)) },
+    { label: "Copy position", action: () => copyText(fmtLatLon(w.lat, w.lon)) },
+    "-",
+    { label: "Delete", danger: true, action: () => deleteWaypoint(w) },
+  ], wptTitle(w));
+}
+const wptTitle = (w) => h("div", {}, h("b", {}, w.name), h("div", { class: "mono small" }, fmtLatLon(w.lat, w.lon)),
+  rangeFromBoat(w.lat, w.lon) ? h("div", { class: "small muted" }, rangeFromBoat(w.lat, w.lon)) : null);
+
 function nextWaypointName(prefix = "WP") {
   const used = new Set(st.waypoints.map((w) => w.name));
   let i = st.waypoints.length + 1;
@@ -366,113 +553,304 @@ function nextWaypointName(prefix = "WP") {
   return `${prefix} ${i}`;
 }
 async function addWaypoint(lat, lon, fields = {}) {
-  return api("/api/waypoints", { method: "POST", body: { name: nextWaypointName(), lat, lon, ...fields } });
+  return api("/api/waypoints", { method: "POST", body: { name: nextWaypointName(), lat, lon: wrapLon(lon), ...fields } });
 }
 
 // ---------- routes ----------
 const routeLayer = L.layerGroup().addTo(map);
 layerControl.addOverlay(routeLayer, "Routes");
+const legLabels = L.layerGroup().addTo(map); // bearing and distance along a route
 async function loadRoutes() {
   st.routes = await api("/api/routes");
+  if (st.selected && !st.routes.some((r) => r.id === st.selected)) st.selected = null;
   renderRoutes();
-  renderNavbox();
+  renderPanel();
 }
+const routePoints = (r) => r.points.map((p) => ({ name: p.name, lat: p.lat, lon: p.lon }));
+
 function renderRoutes() {
   routeLayer.clearLayers();
   for (const r of st.routes) {
     if (st.tool === "edit" && st.editing?.id === r.id) continue;
-    const active = st.active.kind === "route" && st.active.id === r.id;
+    const active = isActive("route", r.id);
+    if (st.hidden.has(r.id) && !active && st.selected !== r.id) continue;
+    const selected = st.selected === r.id;
     const pts = r.points.map((p) => [p.lat, p.lon]);
-    const line = L.polyline(pts, { pane: "routes", color: r.color, weight: active ? 4 : 3, opacity: active ? 1 : 0.8 })
-      .bindPopup(() => routePopup(r), { minWidth: 230 });
+    const nav = active ? st.nav?.navigation : null;
+    const line = L.polyline(pts, { pane: "routes", color: r.color, weight: active || selected ? 4 : 3, opacity: active || selected ? 1 : 0.8 });
+    line.on("click", (e) => {
+      if (st.tool) return; // the map's click handler does the tool
+      L.popup({ minWidth: 230 }).setLatLng(e.latlng).setContent(routePopup(r)).openOn(map);
+    });
+    line.on("contextmenu", (e) => { stop(e); routeMenu(r, e); });
     routeLayer.addLayer(line);
     r.points.forEach((p, i) => {
-      routeLayer.addLayer(L.circleMarker([p.lat, p.lon], { pane: "routes", radius: 4, color: r.color, weight: 2, fillColor: "#0d1117", fillOpacity: 1 })
-        .bindTooltip(`${esc(r.name)} · ${esc(p.name)}`)
-        .on("click", () => (active ? null : activate("route", r.id, { leg: Math.max(1, i) }))));
+      // the point steered for: highlighted
+      const next = nav && i === (st.active.reverse ? r.points.length - 1 - nav.leg : nav.leg);
+      const c = L.circleMarker([p.lat, p.lon], { pane: "routes", radius: next ? 6 : 4, color: r.color, weight: 2,
+        fillColor: next ? r.color : "#0d1117", fillOpacity: 1 }).bindTooltip(`${esc(r.name)} · ${esc(p.name)}`);
+      c.on("click", (e) => {
+        stop(e);
+        if (toolClick(L.latLng(p.lat, p.lon), p.name)) return;
+        pointMenu(r, i, e);
+      });
+      c.on("contextmenu", (e) => { stop(e); pointMenu(r, i, e); });
+      routeLayer.addLayer(c);
     });
   }
+  drawLegLabels();
 }
+
+/** Bearing and distance on each leg of the selected route (or the one being planned). */
+function drawLegLabels() {
+  legLabels.clearLayers();
+  const pts = draft ? draft.pts : st.routes.find((r) => r.id === st.selected)?.points;
+  if (!pts || pts.length < 2) return;
+  pts.slice(1).forEach((b, i) => {
+    const a = pts[i];
+    const rb = rangeBearing(a.lat, a.lon, b.lat, b.lon);
+    const a1 = map.latLngToContainerPoint([a.lat, a.lon]), b1 = map.latLngToContainerPoint([b.lat, b.lon]);
+    if (a1.distanceTo(b1) < 90) return; // too short to label at this zoom
+    let angle = (Math.atan2(b1.y - a1.y, b1.x - a1.x) * 180) / Math.PI;
+    if (angle > 90 || angle < -90) angle += 180;
+    legLabels.addLayer(L.marker([(a.lat + b.lat) / 2, (a.lon + b.lon) / 2], { pane: "routes", interactive: false, keyboard: false,
+      icon: L.divIcon({ className: "leg-label", iconSize: [0, 0],
+        html: `<span style="transform:translate(-50%,-50%) rotate(${angle}deg)">${fmtDeg(rb.bearing)} · ${fmtNm(rb.range / M_PER_NM)}</span>` }) }));
+  });
+}
+map.on("zoomend", drawLegLabels);
+
 function routePopup(r) {
-  const active = st.active.kind === "route" && st.active.id === r.id;
+  const active = isActive("route", r.id);
   return h("div", { class: "popup-form" },
     h("b", {}, r.name),
-    h("div", { class: "small muted" }, `${r.points.length} points · ${fmtNm(r.distance)}`),
+    h("div", { class: "small muted" }, `${r.points.length} points · ${fmtNm(r.distance)} · ${fmtDuration((r.distance / st.planSpeed) * 3600)} at ${st.planSpeed} kn`),
     h("div", { class: "row tight" },
       active ? h("button", { onclick: stopNav }, "Stop")
         : h("button", { class: "primary", onclick: () => activate("route", r.id) }, "Follow"),
       active ? null : h("button", { onclick: () => activate("route", r.id, { reverse: true }), title: "From the last point to the first" }, "Reversed"),
       h("button", { onclick: () => { map.closePopup(); editRoute(r); } }, "Edit"),
-      h("a", { class: "button", href: `/routes#${enc(r.id)}` }, "Details")),
-    h("div", { class: "small muted" }, "Click a point of the route to follow it from there."));
+      h("button", { onclick: () => { map.closePopup(); selectRoute(r.id); } }, "Details")),
+    h("div", { class: "small muted" }, "Right-click the route or a point for more."));
+}
+
+/** The leg (index of its end point) nearest to a position on the chart. */
+function nearestLeg(r, latlng) {
+  const p = map.latLngToLayerPoint(latlng);
+  let best = 1, bestD = Infinity;
+  for (let i = 1; i < r.points.length; i++) {
+    const a = map.latLngToLayerPoint([r.points[i - 1].lat, r.points[i - 1].lon]);
+    const b = map.latLngToLayerPoint([r.points[i].lat, r.points[i].lon]);
+    const d = L.LineUtil.pointToSegmentDistance(p, a, b);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+async function putRoute(r, patch = {}) {
+  try {
+    return await api(`/api/routes/${enc(r.id)}`, { method: "PUT",
+      body: { name: r.name, points: routePoints(r), color: r.color, notes: r.notes || "", ...patch } });
+  } catch (e) { toast(e.message, "bad"); return null; }
+}
+async function deleteRoute(r) {
+  if (!confirm(`Delete route ${r.name}?`)) return;
+  try { await api(`/api/routes/${enc(r.id)}`, { method: "DELETE" }); map.closePopup(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+async function renameRoute(r) {
+  const name = prompt("Name of the route", r.name);
+  if (name && name.trim() !== r.name) await putRoute(r, { name: name.trim() });
+}
+async function reverseRoute(r) {
+  try { await api(`/api/routes/${enc(r.id)}/reverse`, { method: "POST" }); toast(`${r.name}: reversed.`); }
+  catch (e) { toast(e.message, "bad"); }
+}
+function zoomTo(points) {
+  if (!points.length) return;
+  setFollow(false);
+  if (points.length === 1) map.setView([points[0].lat, points[0].lon], Math.max(map.getZoom(), 14));
+  else map.fitBounds(L.latLngBounds(points.map((p) => [p.lat, p.lon])), { padding: [50, 50], maxZoom: 16 });
+}
+function toggleHidden(r) {
+  if (st.hidden.has(r.id)) st.hidden.delete(r.id); else st.hidden.add(r.id);
+  store.set("chart.hiddenRoutes", JSON.stringify([...st.hidden]));
+  renderRoutes();
+  renderPanel();
+}
+
+function routeMenu(r, e) {
+  const active = isActive("route", r.id);
+  const leg = nearestLeg(r, e.latlng);
+  const to = r.points[leg];
+  showMenu(...menuAt(e), [
+    active ? { label: "Stop following", action: stopNav } : { label: "Follow", primary: true, action: () => activate("route", r.id) },
+    { label: `Follow from here (to ${to.name})`, action: () => activate("route", r.id, { leg }) },
+    active ? null : { label: "Follow reversed", action: () => activate("route", r.id, { reverse: true }) },
+    "-",
+    { label: "Insert a point here", action: () => {
+      const points = routePoints(r);
+      points.splice(leg, 0, pt(e.latlng));
+      putRoute(r, { points });
+    } },
+    { label: "Extend the route…", action: () => startRoute(routePoints(r), r) },
+    { label: "Edit the points on the chart", action: () => editRoute(r) },
+    { label: "Reverse the direction", action: () => reverseRoute(r) },
+    { label: "Rename…", action: () => renameRoute(r) },
+    "-",
+    { label: "Zoom to the route", action: () => zoomTo(r.points) },
+    { label: "Show legs and details", action: () => selectRoute(r.id) },
+    { label: "Hide from the chart", action: () => toggleHidden(r) },
+    "-",
+    { label: "Delete the route", danger: true, action: () => deleteRoute(r) },
+  ], h("div", {}, h("b", {}, r.name), h("div", { class: "small muted" }, `${r.points.length} points · ${fmtNm(r.distance)}`)));
+}
+
+function pointMenu(r, i, e) {
+  const p = r.points[i];
+  const last = i === r.points.length - 1;
+  showMenu(...menuAt(e), [
+    i > 0 ? { label: `Follow the route from here`, primary: true, action: () => activate("route", r.id, { leg: i }) } : null,
+    i === 0 ? { label: "Follow the route", primary: true, action: () => activate("route", r.id) } : null,
+    { label: "Go straight to this point", disabled: !hasFix(), action: () => goToPosition(p, `${p.name} (${r.name})`) },
+    "-",
+    { label: "Rename the point…", action: () => {
+      const name = prompt("Name of the point", p.name);
+      if (name == null) return;
+      const points = routePoints(r);
+      points[i].name = name.trim();
+      putRoute(r, { points });
+    } },
+    !last ? { label: "Insert a point after this one", action: () => {
+      const points = routePoints(r), q = points[i + 1];
+      points.splice(i + 1, 0, { name: "", lat: (p.lat + q.lat) / 2, lon: (p.lon + q.lon) / 2 });
+      putRoute(r, { points });
+    } } : { label: "Extend the route from here…", action: () => startRoute(routePoints(r), r) },
+    { label: "Move points (edit on the chart)", action: () => editRoute(r) },
+    { label: "Save as a waypoint", action: () => addWaypoint(p.lat, p.lon, { name: p.name }).then(() => toast(`Waypoint ${p.name} saved.`)).catch((err) => toast(err.message, "bad")) },
+    { label: "Copy position", action: () => copyText(fmtLatLon(p.lat, p.lon)) },
+    "-",
+    { label: "Delete the point", danger: true, disabled: r.points.length <= 2, action: () => {
+      const points = routePoints(r);
+      points.splice(i, 1);
+      putRoute(r, { points });
+    } },
+  ], h("div", {}, h("b", {}, p.name), h("span", { class: "muted" }, ` · ${r.name} (${i + 1}/${r.points.length})`),
+    h("div", { class: "mono small" }, fmtLatLon(p.lat, p.lon)),
+    rangeFromBoat(p.lat, p.lon) ? h("div", { class: "small muted" }, rangeFromBoat(p.lat, p.lon)) : null));
 }
 
 /** Route editing on the chart: drag points, add them on the line's midpoints (geoman). */
 function editRoute(r) {
   endTool();
   st.tool = "edit";
-  st.editing = { id: r.id, line: L.polyline(r.points.map((p) => [p.lat, p.lon]), { pane: "routes", color: r.color, weight: 3, pmIgnore: false }).addTo(map) };
+  st.editing = { r, id: r.id, line: L.polyline(r.points.map((p) => [p.lat, p.lon]), { pane: "routes", color: r.color, weight: 3, pmIgnore: false }).addTo(map) };
   renderRoutes();
   st.editing.line.pm.enable({ allowSelfIntersection: true, snappable: false });
   hint(`Editing ${r.name}: drag points, drag a midpoint to add one, right-click a point to remove it.`,
-    h("button", { class: "primary", onclick: async () => {
-      const lls = st.editing.line.getLatLngs();
-      const near = (p, ll) => Math.abs(p.lat - ll.lat) < 1e-9 && Math.abs(p.lon - ll.lng) < 1e-9;
-      const points = lls.map((ll, i) => ({
-        name: (lls.length === r.points.length ? r.points[i].name : r.points.find((p) => near(p, ll))?.name) || "",
-        lat: ll.lat, lon: ll.lng,
-      }));
-      try {
-        await api(`/api/routes/${enc(r.id)}`, { method: "PUT", body: { name: r.name, points, color: r.color, notes: r.notes } });
-        toast("Route saved.");
-        endTool();
-      } catch (e) { toast(e.message, "bad"); }
-    } }, "Save"),
+    h("button", { class: "primary", onclick: saveEdit }, "Save"),
     h("button", { onclick: endTool }, "Cancel"));
+}
+async function saveEdit() {
+  const { r, line } = st.editing;
+  const lls = line.getLatLngs();
+  const near = (p, ll) => Math.abs(p.lat - ll.lat) < 1e-9 && Math.abs(p.lon - ll.lng) < 1e-9;
+  const points = lls.map((ll, i) => ({
+    name: (lls.length === r.points.length ? r.points[i].name : r.points.find((p) => near(p, ll))?.name) || "",
+    lat: ll.lat, lon: wrapLon(ll.lng),
+  }));
+  if (await putRoute(r, { points })) { toast("Route saved."); endTool(); }
 }
 
-// route planning: click the points
-let draft = null;
-function startRoute() {
+// ---------- route planning: click the points ----------
+let draft = null; // {pts: [{name, lat, lon}], fixed: points kept from the route extended, extend: route|null, …layers}
+function startRoute(initial = [], extend = null) {
   endTool();
   st.tool = "route";
-  draft = { pts: [], line: L.polyline([], { pane: "routes", color: "#ff4fd8", weight: 3, dashArray: "6 4", interactive: false }).addTo(map),
-    marks: L.layerGroup().addTo(map) };
+  draft = {
+    pts: initial.map((p) => ({ ...p })), fixed: extend ? initial.length : 0, extend,
+    line: L.polyline([], { pane: "routes", color: extend?.color || "#ff4fd8", weight: 3, dashArray: "6 4", interactive: false }).addTo(map),
+    rubber: L.polyline([], { pane: "routes", color: "#ff4fd8", weight: 2, dashArray: "2 6", interactive: false }).addTo(map),
+    marks: L.layerGroup().addTo(map),
+    tab: st.sideTab,
+  };
+  draft.rubber.bindTooltip("", { direction: "right", offset: [12, 0], className: "ruler-label", opacity: 0.9 });
   map.doubleClickZoom.disable();
+  map.getContainer().classList.add("tool-active");
+  $("t-route").classList.add("on");
+  if (st.panel) showSide("routes");
+  redrawDraft();
+}
+function redrawDraft() {
+  draft.line.setLatLngs(draft.pts.map((p) => [p.lat, p.lon]));
+  draft.marks.clearLayers();
+  draft.pts.forEach((p, i) => draft.marks.addLayer(L.circleMarker([p.lat, p.lon], { pane: "routes", radius: i < draft.fixed ? 3 : 5,
+    color: "#ff4fd8", weight: 2, fillColor: i < draft.fixed ? "#0d1117" : "#ff4fd8", fillOpacity: 1, interactive: false })));
+  if (!draft.pts.length) draft.rubber.setLatLngs([]).closeTooltip();
+  drawLegLabels();
   routeHint();
+  renderPanel();
 }
 function routeHint() {
-  const d = draft.pts.length > 1
-    ? draft.pts.slice(1).reduce((s, p, i) => s + rangeBearing(draft.pts[i][0], draft.pts[i][1], p[0], p[1]).range, 0) / M_PER_NM : 0;
-  hint(`New route: click the points (${draft.pts.length}${d ? `, ${fmtNm(d)}` : ""}). Backspace removes the last.`,
-    h("button", { class: "primary", onclick: finishRoute, disabled: draft.pts.length < 2 }, "Finish"),
+  const n = draft.pts.length - draft.fixed;
+  const d = pathNm(draft.pts);
+  hint(`${draft.extend ? `Extending ${draft.extend.name}` : "New route"}: click the points (${n} new${d ? `, ${fmtNm(d)}` : ""}). `
+    + "Click a waypoint to use it. Right-click for more, Backspace removes the last.",
+    h("button", { class: "primary", onclick: finishRoute, disabled: draft.pts.length < 2 || (draft.extend && n < 1) }, "Finish"),
+    h("button", { onclick: undoDraft, disabled: n < 1 }, "Undo"),
     h("button", { onclick: endTool }, "Cancel"));
 }
-function addDraftPoint(ll) {
-  draft.pts.push([ll.lat, ll.lng]);
-  draft.line.setLatLngs(draft.pts);
-  draft.marks.addLayer(L.circleMarker(ll, { pane: "routes", radius: 4, color: "#ff4fd8", weight: 2, fillOpacity: 1, interactive: false }));
-  routeHint();
+function addDraftPoint(ll, name = "") {
+  const last = draft.pts[draft.pts.length - 1];
+  if (last) {
+    const a = map.latLngToContainerPoint([last.lat, last.lon]), b = map.latLngToContainerPoint(ll);
+    if (a.distanceTo(b) < 4) return; // a double-click's second click
+  }
+  draft.pts.push(pt(ll, name));
+  redrawDraft();
+}
+function undoDraft() {
+  if (!draft || draft.pts.length <= draft.fixed) return;
+  draft.pts.pop();
+  redrawDraft();
+}
+function rubberUpdate(ll) {
+  if (!draft?.pts.length) return;
+  const a = draft.pts[draft.pts.length - 1];
+  draft.rubber.setLatLngs([[a.lat, a.lon], ll]);
+  const rb = rangeBearing(a.lat, a.lon, ll.lat, wrapLon(ll.lng));
+  const total = pathNm(draft.pts) + rb.range / M_PER_NM;
+  draft.rubber.setTooltipContent(`${fmtDeg(rb.bearing)} · ${fmtNm(rb.range / M_PER_NM)}<br><span class="muted">total ${fmtNm(total)}</span>`);
+  draft.rubber.openTooltip(ll);
 }
 async function finishRoute() {
   if (!draft || draft.pts.length < 2) return;
+  if (draft.extend) {
+    if (draft.pts.length === draft.fixed) return;
+    const r = draft.extend;
+    if (await putRoute(r, { points: draft.pts })) { toast(`${r.name}: extended.`); st.selected = r.id; endTool(); }
+    return;
+  }
   const name = prompt("Name of the route", `Route ${new Date().toLocaleDateString()} ${st.routes.length + 1}`);
   if (name === null) return;
   try {
-    await api("/api/routes", { method: "POST", body: { name: name.trim() || "Route", points: draft.pts.map(([lat, lon]) => ({ lat, lon })) } });
-    toast("Route saved: click it to follow it.");
+    const r = await api("/api/routes", { method: "POST", body: { name: name.trim() || "Route", points: draft.pts } });
+    toast("Route saved: right-click it to follow it.");
+    st.selected = r.id;
     endTool();
   } catch (e) { toast(e.message, "bad"); }
 }
 
 // ---------- ruler ----------
 let ruler = null;
-function startRuler() {
+function startRuler(from = null) {
   endTool();
   st.tool = "ruler";
-  ruler = { a: null, b: null, line: L.polyline([], { color: "#e6edf3", weight: 2, dashArray: "4 4", interactive: false }).addTo(map) };
-  ruler.line.bindTooltip("", { permanent: true, direction: "center", className: "ruler-label" });
+  ruler = { a: from, b: null, line: L.polyline([], { color: "#e6edf3", weight: 2, dashArray: "4 4", interactive: false }).addTo(map) };
+  ruler.line.bindTooltip("", { direction: "center", className: "ruler-label" }); // opened by rulerUpdate (not permanent: the line is empty yet)
   hint("Ruler: click the start, then the end point. Esc to stop.", h("button", { onclick: endTool }, "Done"));
+  map.getContainer().classList.add("tool-active");
+  $("t-ruler").classList.add("on");
 }
 function rulerUpdate(ll) {
   if (!ruler?.a) return;
@@ -480,6 +858,10 @@ function rulerUpdate(ll) {
   const rb = rangeBearing(ruler.a.lat, ruler.a.lng, ll.lat, ll.lng);
   ruler.line.setTooltipContent(`${fmtNm(rb.range / M_PER_NM)} · ${fmtDeg(rb.bearing)}`);
   ruler.line.openTooltip(L.latLng((ruler.a.lat + ll.lat) / 2, (ruler.a.lng + ll.lng) / 2));
+}
+function rulerClick(ll) {
+  if (!ruler.a || ruler.b) { ruler.a = ll; ruler.b = null; ruler.line.setLatLngs([]); }
+  else { ruler.b = ll; rulerUpdate(ll); }
 }
 
 // ---------- tools ----------
@@ -489,7 +871,8 @@ function hint(text, ...buttons) {
   el.hidden = false;
 }
 function endTool() {
-  if (draft) { draft.line.remove(); draft.marks.remove(); draft = null; }
+  const tab = draft?.tab;
+  if (draft) { draft.line.remove(); draft.rubber.remove(); draft.marks.remove(); draft = null; }
   if (ruler) { ruler.line.remove(); ruler = null; }
   if (st.editing) { st.editing.line.pm.disable(); st.editing.line.remove(); st.editing = null; }
   const wasEdit = st.tool === "edit";
@@ -499,6 +882,9 @@ function endTool() {
   $("tool-hint").hidden = true;
   for (const id of ["t-ruler", "t-wpt", "t-route"]) $(id).classList.remove("on");
   if (wasEdit) renderRoutes();
+  drawLegLabels();
+  if (tab && tab !== st.sideTab && !st.selected) showSide(tab, { open: false });
+  else renderPanel();
 }
 function setTool(tool) {
   if (st.tool === tool) { endTool(); return; }
@@ -508,40 +894,227 @@ function setTool(tool) {
     endTool();
     st.tool = "waypoint";
     hint("Click on the chart to place a waypoint.", h("button", { onclick: endTool }, "Cancel"));
+    map.getContainer().classList.add("tool-active");
+    $("t-wpt").classList.add("on");
   }
-  map.getContainer().classList.add("tool-active");
-  $({ ruler: "t-ruler", route: "t-route", waypoint: "t-wpt" }[tool]).classList.add("on");
+}
+/** A click on a waypoint or route point while a tool is on: use its exact position. */
+function toolClick(ll, name) {
+  if (st.tool === "route") { addDraftPoint(ll, name); return true; }
+  if (st.tool === "ruler") { rulerClick(ll); return true; }
+  return st.tool === "waypoint" || st.tool === "edit";
 }
 
 map.on("click", async (e) => {
-  if (st.tool === "ruler") {
-    if (!ruler.a || ruler.b) { ruler.a = e.latlng; ruler.b = null; ruler.line.setLatLngs([]); }
-    else { ruler.b = e.latlng; rulerUpdate(e.latlng); }
-  } else if (st.tool === "waypoint") {
+  closeMenu();
+  if (st.tool === "ruler") rulerClick(e.latlng);
+  else if (st.tool === "waypoint") {
     try { await addWaypoint(e.latlng.lat, e.latlng.lng); } catch (err) { toast(err.message, "bad"); }
     endTool();
   } else if (st.tool === "route") addDraftPoint(e.latlng);
 });
 map.on("dblclick", () => { if (st.tool === "route") finishRoute(); });
 
+// ---------- the chart's context menu ----------
+map.on("contextmenu", (e) => {
+  const ll = e.latlng.wrap();
+  const items = [];
+  if (st.tool === "route") {
+    const n = draft.pts.length - draft.fixed;
+    items.push(
+      { label: "Add a point here", primary: true, action: () => addDraftPoint(e.latlng) },
+      { label: "Undo the last point", hint: "⌫", disabled: n < 1, action: undoDraft },
+      { label: draft.extend ? "Finish extending" : "Finish the route…", hint: "↵", disabled: draft.pts.length < 2 || (draft.extend && n < 1), action: finishRoute },
+      { label: "Cancel planning", hint: "Esc", action: endTool }, "-");
+  } else if (st.tool === "edit") {
+    items.push({ label: "Save the route", primary: true, action: saveEdit }, { label: "Cancel editing", action: endTool }, "-");
+  } else if (st.tool) {
+    items.push({ label: "Stop the tool", hint: "Esc", action: endTool }, "-");
+  }
+  items.push(
+    { label: "Go to here", hint: "G", primary: !st.tool, disabled: !hasFix(), action: () => goToPosition(ll) },
+    { label: "Add a waypoint here", action: () => addWaypoint(ll.lat, ll.lng).catch((err) => toast(err.message, "bad")) },
+    { label: "Add a waypoint and go to it", disabled: !hasFix(), action: async () => {
+      try { const w = await addWaypoint(ll.lat, ll.lng); await activate("waypoint", w.id); } catch (err) { toast(err.message, "bad"); }
+    } },
+    "-",
+    st.tool === "route" ? null : { label: "New route from here", hint: "N", action: () => startRoute([pt(ll)]) },
+    st.tool === "route" ? null : { label: "New route from the boat to here", disabled: !hasFix(), action: () => startRoute([boatPt(), pt(ll)]) },
+    { label: "Measure from here", hint: "R", action: () => startRuler(e.latlng) },
+    "-",
+    { label: "Centre the chart here", action: () => { setFollow(false); map.panTo(e.latlng); } },
+    { label: "Centre on the boat", hint: "F", disabled: !hasFix(), action: () => setFollow(true) },
+    { label: "Copy position", action: () => copyText(fmtLatLon(ll.lat, ll.lng)) },
+    st.active.kind ? "-" : null,
+    st.active.kind ? { label: `Stop navigation (${st.nav?.active?.name ?? st.active.kind})`, danger: true, action: stopNav } : null,
+  );
+  const rb = rangeFromBoat(ll.lat, ll.lng);
+  showMenu(...menuAt(e), items, h("div", {}, h("div", { class: "mono" }, fmtLatLon(ll.lat, ll.lng)), rb ? h("div", { class: "small muted" }, rb) : null));
+});
+
 // cursor readout: position, range and bearing from the boat, chart depth
 let depthTimer = null, grids = 0;
 map.on("mousemove", (e) => {
+  st.cursor = e.latlng;
   if (st.tool === "ruler" && ruler && !ruler.b) rulerUpdate(e.latlng);
+  if (st.tool === "route") rubberUpdate(e.latlng);
   const { lat, lng } = e.latlng;
   const b = st.nav?.boat;
   const rb = b?.lat != null ? rangeBearing(b.lat, b.lon, lat, lng) : null;
-  const base = [fmtLatLon(lat, ((lng + 540) % 360) - 180), rb ? `${fmtNm(rb.range / M_PER_NM)} ${fmtDeg(rb.bearing)}` : null];
+  const base = [fmtLatLon(lat, wrapLon(lng)), rb ? `${fmtNm(rb.range / M_PER_NM)} ${fmtDeg(rb.bearing)}` : null];
   $("cursor").textContent = base.filter(Boolean).join("  ·  ");
   if (!grids) return;
   clearTimeout(depthTimer);
   depthTimer = setTimeout(async () => {
-    const r = await api(`/api/bathy/depth-at?lat=${lat}&lon=${((lng + 540) % 360) - 180}`).catch(() => null);
+    const r = await api(`/api/bathy/depth-at?lat=${lat}&lon=${wrapLon(lng)}`).catch(() => null);
     grids = r?.grids ?? grids;
-    if (r?.depth != null) $("cursor").textContent = [...base, `chart depth ${fmt(r.depth, 1)} m`].filter(Boolean).join("  ·  ");
+    // 0: land in the depth grid (too coarse near the shore to know the water's depth)
+    const text = r?.depth > 0 ? `${r.charted ? "charted depth" : "chart depth"} ${fmt(r.depth, 1)} m${r.charted ? ` (${r.layer})` : ""}`
+      : r?.depth === 0 ? "chart depth unknown (grid shows land)" : null;
+    if (text) $("cursor").textContent = [...base, text].filter(Boolean).join("  ·  ");
   }, 250);
 });
-map.on("mouseout", () => { $("cursor").textContent = ""; });
+map.on("mouseout", () => { $("cursor").textContent = ""; st.cursor = null; if (draft) draft.rubber.setLatLngs([]).closeTooltip(); });
+
+// ---------- the route list (side panel) ----------
+function selectRoute(id) {
+  st.selected = st.selected === id && st.sideTab === "routes" ? null : id;
+  showSide("routes");
+  renderRoutes();
+  renderPanel();
+  if (st.selected) {
+    const r = st.routes.find((x) => x.id === id);
+    const b = map.getBounds();
+    if (r && !r.points.every((p) => b.contains([p.lat, p.lon]))) zoomTo(r.points);
+  }
+}
+
+function legsTable(points, { activeLeg = null, speed = st.planSpeed } = {}) {
+  let total = 0;
+  const rows = points.slice(1).map((b, i) => {
+    const a = points[i];
+    const rb = rangeBearing(a.lat, a.lon, b.lat, b.lon);
+    const d = rb.range / M_PER_NM;
+    total += d;
+    return h("tr", { class: "clickable" + (activeLeg === i + 1 ? " selected" : ""), title: "Show on the chart", onclick: () => zoomTo([a, b]) },
+      h("td", { class: "muted" }, i + 1),
+      h("td", {}, b.name || `WP${i + 2}`),
+      h("td", { class: "num" }, fmtDeg(rb.bearing)),
+      h("td", { class: "num" }, fmtNm(d)),
+      h("td", { class: "num" }, fmtNm(total)),
+      h("td", { class: "num" }, speed > 0 ? fmtDuration((total / speed) * 3600) : "—"));
+  });
+  return h("table", { class: "legs" },
+    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "To"), h("th", {}, "Brg"), h("th", {}, "Dist"), h("th", {}, "Total"), h("th", {}, "Time"))),
+    h("tbody", {}, rows));
+}
+
+const panelHead = (() => {
+  const speed = h("input", { type: "number", min: 0.5, max: 50, step: 0.5, value: st.planSpeed, title: "Speed for the planned times", style: { width: "4.5rem" },
+    onchange: (e) => { const v = Number(e.target.value); if (v > 0) { st.planSpeed = v; store.set("chart.planSpeed", String(v)); renderPanel(); } } });
+  const filter = h("input", { type: "search", placeholder: "Find a route, waypoint or seamark", style: { flex: 1 },
+    oninput: (e) => { st.filter = e.target.value.trim().toLowerCase(); searchMarks(); renderPanel(); } });
+  const file = h("input", { type: "file", accept: ".gpx,application/gpx+xml", hidden: true, onchange: async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const r = await api("/api/import/gpx", { method: "POST", body: f });
+      toast(`Imported ${r.routes} routes, ${r.waypoints} waypoints, ${r.tracks} tracks.${r.skipped.length ? `\nSkipped: ${r.skipped.join("; ")}` : ""}`, r.skipped.length ? "bad" : "ok");
+    } catch (err) { toast(err.message, "bad"); }
+  } });
+  return h("div", { class: "rp-head" },
+    h("div", { class: "row tight" },
+      h("button", { class: "primary", title: "Plan a route: click the points on the chart (N)", onclick: () => setTool("route") }, "+ Route"),
+      h("button", { title: "Waypoints, routes and tracks from a GPX file (OpenCPN, Navionics, Garmin, …)", onclick: () => file.click() }, "Import GPX"),
+      h("a", { class: "button", href: "/api/export/gpx", download: "logline.gpx", title: "All waypoints, routes and tracks as GPX" }, "Export"),
+      file),
+    h("div", { class: "row tight" }, filter, h("label", { class: "muted small" }, "at"), speed, h("span", { class: "muted small" }, "kn")));
+})();
+const panelBody = h("div", { class: "rp-body" });
+$("route-panel").replaceChildren(panelHead, panelBody);
+
+function renderPanel() {
+  if (st.sideTab !== "routes" || !st.panel) return;
+  const q = st.filter;
+  const parts = [];
+  if (draft) {
+    const n = draft.pts.length - draft.fixed;
+    parts.push(h("div", { class: "rp-draft" },
+      h("b", {}, draft.extend ? `Extending ${draft.extend.name}` : "Planning a new route"),
+      h("div", { class: "small muted" }, `${draft.pts.length} points · ${fmtNm(pathNm(draft.pts))} · ${fmtDuration((pathNm(draft.pts) / st.planSpeed) * 3600)} at ${st.planSpeed} kn`),
+      draft.pts.length > 1 ? legsTable(draft.pts) : h("p", { class: "small muted" }, "Click on the chart to add points; click a waypoint to use it. Right-click for more."),
+      h("div", { class: "row tight" },
+        h("button", { class: "primary", onclick: finishRoute, disabled: draft.pts.length < 2 || (draft.extend && n < 1) }, "Finish"),
+        h("button", { onclick: undoDraft, disabled: n < 1 }, "Undo"),
+        h("button", { onclick: endTool }, "Cancel"))));
+  }
+  const routes = st.routes.filter((r) => !q || r.name.toLowerCase().includes(q) || r.points.some((p) => p.name.toLowerCase().includes(q)));
+  parts.push(h("h3", {}, `Routes (${routes.length})`));
+  if (!routes.length) parts.push(h("p", { class: "small muted" }, st.routes.length ? "None matches." : "No routes yet: + Route, or right-click the chart → New route from here."));
+  for (const r of routes) {
+    const active = isActive("route", r.id), sel = st.selected === r.id, hidden = st.hidden.has(r.id);
+    const nav = active ? st.nav?.navigation : null;
+    parts.push(h("div", { class: `rp-item${sel ? " selected" : ""}${hidden ? " hidden-route" : ""}`, style: { borderLeftColor: r.color } },
+      h("div", { class: "rp-line", onclick: () => selectRoute(r.id) },
+        h("b", { class: "rp-name" }, r.name),
+        active ? h("span", { class: "active-tag" }, "following") : null,
+        h("span", { class: "spacer" }),
+        active ? h("button", { class: "icon", title: "Stop", onclick: (e) => { e.stopPropagation(); stopNav(); } }, "■")
+          : h("button", { class: "icon", title: "Follow", onclick: (e) => { e.stopPropagation(); activate("route", r.id); } }, "▶"),
+        h("button", { class: "icon", title: hidden ? "Show on the chart" : "Hide from the chart", onclick: (e) => { e.stopPropagation(); toggleHidden(r); } }, hidden ? "◌" : "◉"),
+        h("button", { class: "icon", title: "Zoom to the route", onclick: (e) => { e.stopPropagation(); zoomTo(r.points); } }, "⌖")),
+      h("div", { class: "small muted", onclick: () => selectRoute(r.id) },
+        `${r.points.length} points · ${fmtNm(r.distance)} · ${fmtDuration((r.distance / st.planSpeed) * 3600)}`),
+      sel ? h("div", { class: "rp-detail" },
+        h("div", { class: "row tight" },
+          active ? null : h("button", { onclick: () => activate("route", r.id, { reverse: true }), title: "From the last point to the first" }, "Follow reversed"),
+          h("button", { onclick: () => editRoute(r), title: "Drag the points on the chart" }, "Edit points"),
+          h("button", { onclick: () => startRoute(routePoints(r), r), title: "Add points at the end" }, "Extend"),
+          h("button", { onclick: () => reverseRoute(r) }, "Reverse"),
+          h("button", { onclick: () => renameRoute(r) }, "Rename"),
+          h("input", { type: "color", value: r.color, title: "Colour", onchange: (e) => putRoute(r, { color: e.target.value }) }),
+          h("a", { class: "button", href: `/routes#${enc(r.id)}`, title: "Positions as numbers, notes" }, "More"),
+          h("button", { class: "danger", onclick: () => deleteRoute(r) }, "Delete")),
+        legsTable(st.active.reverse && active ? [...r.points].reverse() : r.points, { activeLeg: nav?.leg ?? null }),
+        h("p", { class: "small muted" }, "Times at the planning speed. Click a leg to see it; right-click the route on the chart to follow it from any point.")) : null));
+  }
+  const wpts = st.waypoints.filter((w) => !q || w.name.toLowerCase().includes(q));
+  parts.push(h("h3", {}, `Waypoints (${wpts.length})`));
+  if (!wpts.length) parts.push(h("p", { class: "small muted" }, st.waypoints.length ? "None matches." : "No waypoints yet: right-click the chart → Add a waypoint here."));
+  const b = st.nav?.boat;
+  const withRange = wpts.map((w) => ({ w, rb: b?.lat != null ? rangeBearing(b.lat, b.lon, w.lat, w.lon) : null }));
+  if (b?.lat != null) withRange.sort((x, y) => x.rb.range - y.rb.range);
+  for (const { w, rb } of withRange) {
+    const active = isActive("waypoint", w.id);
+    parts.push(h("div", { class: "rp-item rp-wpt" },
+      h("div", { class: "rp-line" },
+        h("span", { class: `wpt wpt-${w.symbol}`, style: { flex: "none" } }),
+        h("b", { class: "rp-name", title: w.notes || "", onclick: () => { zoomTo([w]); openWptPopup(w); } }, w.name),
+        active ? h("span", { class: "active-tag" }, "going to") : null,
+        h("span", { class: "spacer" }),
+        h("span", { class: "small mono muted" }, rb ? `${fmtNm(rb.range / M_PER_NM)} ${fmtDeg(rb.bearing)}` : ""),
+        active ? h("button", { class: "icon", title: "Stop", onclick: stopNav }, "■")
+          : h("button", { class: "icon", title: "Go to", disabled: !hasFix(), onclick: () => activate("waypoint", w.id) }, "▶"),
+        h("button", { class: "icon", title: "Zoom to", onclick: () => zoomTo([w]) }, "⌖"))));
+  }
+  if (q.length >= 2) {
+    parts.push(h("h3", {}, `Seamarks (${st.markHits.length}${st.markHits.length === 20 ? "+" : ""})`));
+    if (!smView.areas) parts.push(h("p", { class: "small muted" }, "No seamarks downloaded: Settings → Map & charts → Download seamarks."));
+    for (const m of st.markHits) {
+      const rb = b?.lat != null ? rangeBearing(b.lat, b.lon, m.lat, m.lon) : null;
+      parts.push(h("div", { class: "rp-item rp-wpt" },
+        h("div", { class: "rp-line" },
+          h("b", { class: "rp-name", title: [m.type_name, m.light?.text].filter(Boolean).join(" · "),
+            onclick: () => { zoomTo([m]); openMarkPopup(m); } }, markTitle(m)),
+          h("span", { class: "spacer" }),
+          h("span", { class: "small mono muted" }, rb ? `${fmtNm(rb.range / M_PER_NM)} ${fmtDeg(rb.bearing)}` : ""),
+          h("button", { class: "icon", title: "Go to", disabled: !hasFix(), onclick: () => goToPosition(m, markTitle(m)) }, "▶"),
+          h("button", { class: "icon", title: "Zoom to", onclick: () => { zoomTo([m]); openMarkPopup(m); } }, "⌖"))));
+    }
+  }
+  panelBody.replaceChildren(...parts);
+}
 
 // ---------- drawings (marks, lines, areas, circles) ----------
 const featureLayer = L.layerGroup().addTo(map);
@@ -636,45 +1209,57 @@ $("t-follow").addEventListener("click", () => setFollow(!st.follow));
 $("t-ruler").addEventListener("click", () => setTool("ruler"));
 $("t-wpt").addEventListener("click", () => setTool("waypoint"));
 $("t-route").addEventListener("click", () => setTool("route"));
+$("t-rings").addEventListener("click", () => setRings(!st.rings));
 $("t-mob").addEventListener("click", manOverboard);
 $("t-save-track").addEventListener("click", saveTrack);
+$("t-panel").addEventListener("click", () => setPanel(!st.panel));
+$("tab-inst").addEventListener("click", () => showSide("inst"));
+$("tab-routes").addEventListener("click", () => showSide("routes"));
 setFollow(st.follow);
+setRings(st.rings);
+setPanel(st.panel);
+showSide(st.sideTab === "routes" ? "routes" : "inst", { open: false });
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest("input, textarea, select")) return;
+  if (e.target.closest("input, textarea, select, dialog, .ctx-menu") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
   if (e.key === "Escape") endTool();
   else if (e.key === "Enter" && st.tool === "route") finishRoute();
-  else if (e.key === "Backspace" && st.tool === "route" && draft?.pts.length) {
-    draft.pts.pop();
-    draft.line.setLatLngs(draft.pts);
-    const marks = draft.marks.getLayers();
-    draft.marks.removeLayer(marks[marks.length - 1]);
-    routeHint();
-  } else if (e.key === "f" || e.key === "F") setFollow(!st.follow);
-  else if (e.key === "r" || e.key === "R") setTool("ruler");
-  else if (e.key === "w" || e.key === "W") setTool("waypoint");
+  else if (e.key === "Backspace" && st.tool === "route") { e.preventDefault(); undoDraft(); }
+  else if (k === "f") setFollow(!st.follow);
+  else if (k === "r") setTool("ruler");
+  else if (k === "w") setTool("waypoint");
+  else if (k === "n") setTool("route");
+  else if (k === "p") setPanel(!st.panel);
+  else if (k === "l") showSide(st.sideTab === "routes" ? "inst" : "routes");
+  else if (k === "g" && st.cursor && hasFix()) goToPosition(st.cursor.wrap());
 });
 
 onInfo((info) => { st.boat = info.boat; drawBoat(); });
-onLive("hello", (msg) => applyNav(msg.nav));
+onLive("hello", (msg) => { applyNav(msg.nav); applyAis(msg.ais); });
 onLive("nav", applyNav);
+onLive("ais", applyAis);
 onLive("settings", ({ doc }) => {
   if (doc === "nav") api("/api/nav/settings").then(applySettings).catch(console.error);
   else if (doc === "active") loadActive().catch(console.error);
   else if (doc === "overlays") loadOverlays().catch(console.error);
-  else if (doc === "bathy") loadBathy().catch(console.error);
+  else if (doc === "bathy") loadBathy().then(() => shore.redraw()).catch(console.error);
   else if (doc === "charts") loadCharts().catch(console.error);
+  else if (doc === "seamarks") { smView.reload(); shore.reload().then(() => smView.reload()); }
 });
 onLive("record", ({ kind }) => {
   const load = { waypoint: loadWaypoints, route: loadRoutes, feature: loadFeatures, track: loadSavedTracks }[kind];
   load?.().catch(console.error);
 });
+// the distances in the waypoint list follow the boat
+setInterval(() => { if (st.sideTab === "routes" && st.panel && !draft && !document.activeElement?.closest("#route-panel")) renderPanel(); }, 10000);
 
 initPage();
 (async () => {
   try {
     await applySettings(await api("/api/nav/settings"));
     await Promise.all([loadActive(), loadWaypoints(), loadRoutes(), loadFeatures(), loadSavedTracks()]);
-    await Promise.all([loadCharts(), loadOverlays(), loadBathy()]);
-    grids = (await api("/api/bathy").catch(() => [])).filter((b) => b.kind !== "image").length;
+    await Promise.all([loadCharts(), loadOverlays(), loadBathy().then(() => shore.reload()).then(() => smView.reload())]);
+    // depth grids, or charted depth areas (shore.js): else the cursor asks for no depth
+    grids = (await api("/api/bathy").catch(() => [])).filter((b) => b.kind !== "image").length + shore.depthAreas;
   } catch (e) { toast(e.message, "bad"); }
 })();

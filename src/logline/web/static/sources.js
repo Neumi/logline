@@ -43,6 +43,8 @@ function endpoint(c) {
   const o = c.options || {};
   if (c.kind === "serial") return ` ${o.port}`;
   if (c.kind === "tcp-client") return ` ${o.host}:${o.port}`;
+  if (c.kind === "aisstream") return ` ${o.radius_nm ?? 25} nm around the boat`;
+  if (c.kind === "signalk" || c.kind === "gpsd") return ` ${o.host ?? "localhost"}:${o.port ?? (c.kind === "gpsd" ? 2947 : 3000)}`;
   return o.port ? ` :${o.port}` : "";
 }
 
@@ -225,10 +227,22 @@ function settingsForm(config) {
     options: {}, parser_options: {}, limits: {}, checks: [],
   };
   const name = h("input", { type: "text", value: c.name, disabled: !isNew, placeholder: "e.g. nmea, ais, wind" });
-  const kind = h("select", {}, Object.keys(st.plugins.sources).map((k) => h("option", { value: k, selected: k === c.kind }, k)));
+  // real connections first, then the simulated devices on board (in the server's order)
+  const kindOpt = (k) => {
+    const t = st.plugins.sources[k].title;
+    return h("option", { value: k, selected: k === c.kind }, t ? `${k} — ${t}` : k);
+  };
+  const kinds = Object.keys(st.plugins.sources);
+  const sims = kinds.filter((k) => k.startsWith("sim-"));
+  const kind = h("select", {}, [
+    ...kinds.filter((k) => !k.startsWith("sim-")).map(kindOpt),
+    ...(sims.length ? [h("optgroup", { label: "Simulated devices (for testing)" }, sims.map(kindOpt))] : []),
+  ]);
   const parser = h("select", {}, h("option", { value: "" }, "— none (raw only) —"),
     Object.keys(st.plugins.parsers).map((p) => h("option", { value: p, selected: p === c.parser }, p)));
   const enabled = h("input", { type: "checkbox" });
+  const rawLog = h("input", { type: "checkbox" });
+  rawLog.checked = c.raw_log !== false;
   enabled.checked = c.enabled;
   const stale = h("input", { type: "number", step: "any", min: "0.1", value: c.stale_after });
   // Colour: explicit, or automatic (palette by position — shown as the current colour).
@@ -264,7 +278,22 @@ function settingsForm(config) {
   };
   buildOptions(c.options);
   buildParser(c.parser_options);
-  kind.addEventListener("change", () => { let keep = {}; try { keep = optForm.read(); } catch {} buildOptions(keep); });
+  let lastAuto = "";  // the name filled in from the kind: replaced when the kind changes
+  kind.addEventListener("change", () => {
+    let keep = {}; try { keep = optForm.read(); } catch {}
+    buildOptions(keep);
+    // the parser that goes with the kind (Signal K deltas, gpsd JSON, NMEA for the simulator)
+    const sim = kind.value.startsWith("sim-");
+    const sonar = kind.value === "openecho" || kind.value === "sim-openecho";
+    const fits = sonar ? "openecho" : sim ? "nmea" : { signalk: "signalk", gpsd: "gpsd", aisstream: "aisstream" }[kind.value];
+    if (isNew) rawLog.checked = !sonar;
+    if (fits && st.plugins.parsers[fits] && parser.value !== fits) { parser.value = fits; buildParser({}); }
+    const names = { signalk: "signalk", gpsd: "gps", aisstream: "ais-internet", openecho: "sonar" };
+    const simName = sim ? `${kind.value.slice(4)}-sim` : "";  // sim-gps → gps-sim
+    if (isNew && (!name.value || name.value === lastAuto)) name.value = lastAuto = names[kind.value] || simName;
+    // AIS from the internet: quiet areas send little; not "stale" after a few seconds
+    if (isNew && kind.value === "aisstream" && Number(stale.value) < 120) stale.value = 120;
+  });
   parser.addEventListener("change", () => buildParser({}));
 
   const limits = limitsEditor(c.limits);
@@ -277,6 +306,7 @@ function settingsForm(config) {
     parser: parser.value || null,
     enabled: enabled.checked,
     stale_after: Number(stale.value),
+    raw_log: rawLog.checked,
     color: autoColor.checked ? null : color.value,
     options: optForm.read(),
     parser_options: parserForm ? parserForm.read() : {},
@@ -314,6 +344,8 @@ function settingsForm(config) {
       h("label", {}, "Enabled"), enabled,
       h("label", {}, "Stale after (s)"), stale,
       h("div", { class: "help" }, "Shown as stale when no message arrives for this long."),
+      h("label", {}, "Raw log"), h("label", {}, rawLog, " keep every message on disk"),
+      h("div", { class: "help" }, "For replays and finding faults. A sonar's echoes take about 100 MB an hour: off for sonars."),
       h("label", {}, "Colour"), h("div", { class: "row" }, color, h("label", {}, autoColor, " automatic")),
       h("div", { class: "help" }, "Identifies this source's values on the dashboard, in charts and on the Data page."),
       optBox,

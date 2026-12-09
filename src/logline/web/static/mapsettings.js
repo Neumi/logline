@@ -2,6 +2,7 @@
 // overlays, bathymetry grids (GeoTIFF), depth downloads and offline XYZ tile sets.
 import { $, api, fmt, h, initPage, onLive, toast } from "/static/common.js";
 import { initDepthDownload } from "/static/depthdl.js";
+import { initSeamarkDownload } from "/static/seamarksdl.js";
 
 const st = { settings: null };
 const enc = encodeURIComponent;
@@ -12,12 +13,11 @@ const NAV_FIELDS = [["ns-track", "track_minutes"], ["ns-cogline", "heading_line_
 
 function fillNav(settings) {
   st.settings = settings;
-  $("ns-seamarks").checked = settings.seamarks;
   for (const [id, key] of NAV_FIELDS) $(id).value = settings[key];
 }
 
 async function saveNav() {
-  const body = { ...st.settings, seamarks: $("ns-seamarks").checked };
+  const body = { ...st.settings };
   for (const [id, key] of NAV_FIELDS) body[key] = Number($(id).value);
   try { fillNav(await api("/api/nav/settings", { method: "PUT", body })); toast("Chart settings saved."); }
   catch (e) { toast(e.message, "bad"); }
@@ -107,7 +107,10 @@ $("ov-upload").addEventListener("click", async () => {
 
 // ---------- from QGIS: tiles ----------
 // ---------- from QGIS: bathymetry (GeoTIFF) ----------
-const depthDownload = initDepthDownload({ imported: () => loadBathy() });
+let seamarkDownload = null;
+const depthDownload = initDepthDownload({ imported: () => loadBathy(), changed: (b) => seamarkDownload?.area(b) });
+seamarkDownload = initSeamarkDownload({ map: depthDownload.map, box: depthDownload.box });
+seamarkDownload.area(depthDownload.box());
 async function loadBathy() {
   const layers = await api("/api/bathy");
   depthDownload.layers(layers);
@@ -139,7 +142,6 @@ function bathyCard(b) {
         h("div", { class: "mono small muted" }, `${b.crs} · ${fmt(s, 5)}…${fmt(n, 5)}°, ${fmt(w, 5)}…${fmt(e, 5)}°`),
         h("div", { class: "row" }, check("show_map", "on the map"), h("label", {}, "opacity ", opacity), remove)));
   }
-  const [lo, hi] = b.color_range.length ? b.color_range : [b.depth_min, b.depth_max];
   return h("div", { class: "bathy-card" },
     h("img", { src: `/api/bathy/${enc(b.id)}.png?v=${enc(`${b.imported}-${b.image_style}`)}`, alt: "", class: "bathy-thumb" }),
     h("div", {},
@@ -149,8 +151,6 @@ function bathyCard(b) {
         `${b.width}×${b.height} · ${Math.round(b.coverage * 100)} % filled`),
       h("div", { class: "mono small muted" }, `${b.crs} · ${fmt(s, 5)}…${fmt(n, 5)}°, ${fmt(w, 5)}…${fmt(e, 5)}°`,
         b.values === "depth" ? " · values read as depth (positive down)" : ""),
-      h("div", { class: "bathy-ramp", title: "map colours" },
-        h("span", {}, `${fmt(lo, 0)} m`), h("i"), h("span", {}, `${fmt(hi, 0)} m`)),
       h("div", { class: "row" }, check("show_map", "on the map"), check("show_3d", "as 3D seafloor"), check("contours_3d", "with contours"),
         h("span", { class: "muted small", title: "Depth grids are opaque. Uploaded ones lie over downloaded ones, finer over coarser." },
           b.file.startsWith("download:") ? "downloaded: under uploaded grids" : "uploaded: over downloaded grids")),
@@ -200,12 +200,10 @@ async function loadTiles() {
       ? h("span", { class: "row tight" }, h("span", { class: "badge ok" }, "in use"),
         url ? h("button", { title: "Show no map background", onclick: () => useTiles("") }, "Switch off") : null)
       : h("button", { onclick: () => useTiles(url) }, url ? "Use as map background" : "Use no background")));
-  const osm = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   $("tiles").replaceChildren(
     ...(tiles.length ? tiles.map((t) => choice(t.name, `${t.zooms[0]}–${t.zooms[1]}`, t.url, t.url, settings.tile_url === t.url))
       : [h("tr", {}, h("td", { colspan: 4, class: "muted" }, "No tile sets in the tiles folder yet."))]),
     choice("World map with depths (built in, offline)", "all", "Natural Earth", WORLD_MAP, settings.tile_url === WORLD_MAP),
-    choice("OpenStreetMap (online)", "0–19", "tile.openstreetmap.org", osm, settings.tile_url.includes("openstreetmap")),
     choice("No background", "", "—", "", !settings.tile_url));
 }
 

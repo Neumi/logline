@@ -85,6 +85,7 @@ function setConn(ok) {
 const PAGES = [
   ["/", "Chart"],
   ["/instruments", "Instruments"],
+  ["/sonar", "Sonar"],
   ["/routes", "Routes"],
   ["/data", "History"],
   ["/settings/sources", "Settings"],

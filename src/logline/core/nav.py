@@ -8,7 +8,7 @@ setup names (core/boats.py) and published to every browser. Values older than
 
 import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -35,6 +35,31 @@ def _resolve(latest: LatestValues, ref: str | None, now: datetime, max_age: floa
     if not math.isfinite(ch.value) or (now - ch.received).total_seconds() > max_age:
         return None
     return sign * float(ch.value)
+
+
+def any_source(
+    latest: LatestValues,
+    ref: str | None,
+    now: datetime,
+    max_age: float,
+    sources: Sequence[str] | None = None,
+) -> str | None:
+    """``*.field`` → the channel of the first source (in ``sources``, else as first seen)
+    with a current value of ``field``, so separate devices (a GPS, an echo sounder, …) and
+    a multiplexer all work; one without a current value if none has one. Other references
+    as they are (a leading ``-`` kept)."""
+    if not ref or not ref.lstrip("-").startswith("*."):
+        return ref
+    sign, field = ("-" if ref.startswith("-") else ""), ref.lstrip("-")[2:]
+    if sources is None:
+        names = [k.rsplit(".", 1)[0] for k in latest.names() if k.endswith(f".{field}")]
+    else:
+        names = list(sources)
+    found = [f"{sign}{n}.{field}" for n in names if latest.get(f"{n}.{field}") is not None]
+    for channel in found:
+        if _resolve(latest, channel, now, max_age) is not None:
+            return channel
+    return found[0] if found else None
 
 
 def _fix_time(latest: LatestValues, ref: str | None) -> datetime | None:
@@ -110,21 +135,29 @@ class NavTracker:
         route: list[RoutePoint] | None = None,
         leg: int = 1,
         stale_after: Callable[[str], float] = lambda channel: DEFAULT_STALE_AFTER,
+        sources: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """``route``: the points of the active route (a single waypoint: the start and
         the waypoint), ``leg`` the index of the point steered for. ``stale_after(channel)``:
         the stale time of the source sending ``channel``.
 
+        ``sources``: the source names in order, for ``*.field`` channels (``any_source``).
+
         The leg to use next time is in ``state["navigation"]["leg"]``."""
-        c = boat.channels if boat else None
+        refs = boat.channels.model_dump() if boat else {}
+        # lat and lon from the same source: the one that has the position
+        refs["lat"] = any_source(latest, refs.get("lat"), now, s.max_age_s, sources)
+        if (refs.get("lon") or "").lstrip("-").startswith("*.") and refs["lat"]:
+            refs["lon"] = refs["lat"].rsplit(".", 1)[0].lstrip("-") + ".lon"
+        refs = {k: any_source(latest, v, now, s.max_age_s, sources) for k, v in refs.items()}
 
         def get(name: str) -> float | None:
-            return _resolve(latest, getattr(c, name) if c else None, now, s.max_age_s)
+            return _resolve(latest, refs.get(name), now, s.max_age_s)
 
         lat, lon = get("lat"), get("lon")
         heading, cog, sog, stw = get("heading"), get("cog"), get("sog"), get("stw")
-        fix = _fix_time(latest, c.lat if c else None)
-        depth, depth_outlier = self._depth(get("depth"), _fix_time(latest, c.depth if c else None))
+        fix = _fix_time(latest, refs.get("lat"))
+        depth, depth_outlier = self._depth(get("depth"), _fix_time(latest, refs.get("depth")))
         transducer = boat.transducer_offset.down if boat else 0.0
         draft = boat.draft if boat else 0.0
         water_depth = None if depth is None else depth + transducer
@@ -138,7 +171,7 @@ class NavTracker:
         }
         self.track.add(fix, lat, lon, sog)
         age = (now - fix).total_seconds() if fix else None
-        stale = stale_after(c.lat.lstrip("-")) if c and c.lat else DEFAULT_STALE_AFTER
+        stale = stale_after(refs["lat"].lstrip("-")) if refs.get("lat") else DEFAULT_STALE_AFTER
 
         navigation = None
         if route and len(route) >= 2:

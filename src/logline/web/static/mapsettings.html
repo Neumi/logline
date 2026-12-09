@@ -13,7 +13,6 @@
     <section class="panel">
       <h2>Chart display</h2>
       <div class="form" id="nav-form">
-        <label>Seamarks</label><label><input id="ns-seamarks" type="checkbox"> OpenSeaMap seamarks over the background (online)</label>
         <label>Track length</label><span><input id="ns-track" type="number" min="1" max="10080" step="1"> min</span>
         <div class="help">How much of the boat's track the chart shows.</div>
         <label>COG line</label><span><input id="ns-cogline" type="number" min="0" max="120" step="0.5"> min</span>
@@ -112,6 +111,26 @@
         </div>
       </div>
       <div id="dl-jobs"></div>
+
+      <h3>Download seamarks and shoreline (online, once)</h3>
+      <p class="hint">Buoys, beacons, lights with their sectors, dangers, wrecks, harbours and anchorages
+        from OpenStreetMap (the data behind OpenSeaMap) for the <b>same area</b> as above, and the
+        <b>shoreline</b> sharp to a few metres with inland water, canals, piers, breakwaters and fairways
+        (drawn over the depth grids and the world map, whose shores are blurred). They are kept on
+        this computer, so the chart shows them <b>without internet</b>: click a mark for details, right-click
+        it to go there or add it to a route. Download before you leave; refresh now and then.
+        Crowd-sourced data: official charts and notices to mariners come first.</p>
+      <div class="row">
+        <input id="sm-name" type="text" placeholder="name (automatic)" style="flex:1; max-width:18rem">
+        <button id="sm-start" class="primary">Download for this area</button>
+        <span id="sm-estimate" class="hint"></span>
+      </div>
+      <div id="sm-jobs"></div>
+      <table>
+        <thead><tr><th>Area</th><th>Seamarks</th><th>Shoreline</th><th>Downloaded</th><th></th></tr></thead>
+        <tbody id="sm-areas"></tbody>
+      </table>
+      <p class="hint">Map data © OpenStreetMap contributors, ODbL.</p>
     </section>
   </main>
   <script type="module" src="/static/mapsettings.js"></script>

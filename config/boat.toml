@@ -6,7 +6,7 @@ boat = "sailboat"
 
 [server]
 host = "0.0.0.0"  # reachable from phones and tablets on the boat's network
-port = 8080
+port = 5051
 
 [storage]
 data_dir = "~/logline-data"

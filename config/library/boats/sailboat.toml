@@ -23,13 +23,13 @@ starboard = 0.0
 down = 0.6
 
 [channels]
-lat = "nmea.lat"
-lon = "nmea.lon"
-cog = "nmea.cog"
-sog = "nmea.sog"
-heading = "nmea.heading"
-stw = "nmea.stw"
-depth = "nmea.depth_below_transducer"
-wind_angle = "nmea.wind_angle"
-wind_speed = "nmea.wind_speed"
-water_temp = "nmea.water_temp"
+lat = "*.lat"
+lon = "*.lon"
+cog = "*.cog"
+sog = "*.sog"
+heading = "*.heading"
+stw = "*.stw"
+depth = "*.depth_below_transducer"
+wind_angle = "*.wind_angle"
+wind_speed = "*.wind_speed"
+water_temp = "*.water_temp"

@@ -29,21 +29,25 @@ CONTOUR_LEVELS = 15  # about this many lines over the depth range with the autom
 INDEX_EVERY = 5  # every 5th line is an index contour (thicker, labelled)
 SHADE_EXAGGERATION = 3.0  # seafloor relief is gentle; steeper shading shows it
 
-# Shallow → deep (light yellow → green → cyan → blue → deep violet), 0..1 = shallow..deep.
-RAMP = [
+# One fixed colour scale for every depth grid (and the charted depth areas, shore.js), so
+# a depth has the same colour everywhere: light yellow (shallow) → green → cyan → blue →
+# deep violet. The stops are the usual chart contour depths (0, 2, 5, 10, 20, 50, 200 m);
+# between them the colour changes evenly, deeper than the last stop it stays.
+# Kept in step with DEPTH_STOPS in web/static/basemap.js.
+DEPTH_STOPS = [
     (0.0, (240, 249, 168)),
-    (0.2, (143, 224, 181)),
-    (0.45, (72, 194, 210)),
-    (0.7, (57, 137, 198)),
-    (0.88, (62, 79, 166)),
-    (1.0, (42, 24, 108)),
+    (2.0, (143, 224, 181)),
+    (5.0, (72, 194, 210)),
+    (10.0, (82, 160, 216)),
+    (20.0, (58, 110, 192)),
+    (50.0, (52, 62, 152)),
+    (200.0, (42, 24, 108)),
 ]
 
 
-LAND_RGB = (0x33, 0x40, 0x2F)  # above sea level: the land of the world map (nav.js)
 # How map images are drawn; layers with an older style get a new image on first view
 # (api/bathy.py). 2: land in the land colour, depth colours over the water only.
-IMAGE_STYLE = 2
+IMAGE_STYLE = 5  # 5: fixed colour scale (4: per-grid scale, land transparent)
 
 
 class BathyLayer(BaseModel):
@@ -68,7 +72,7 @@ class BathyLayer(BaseModel):
     depth_min: float = 0.0  # shallowest, m (positive down)
     depth_max: float = 0.0  # deepest
     coverage: float = 0.0  # share of cells with data
-    color_range: list[float] = Field(default_factory=list)  # depths at the ends of the ramp
+    color_range: list[float] = Field(default_factory=list)  # most of the depths (2-98 %)
     values: Literal["elevation", "depth"] = "elevation"  # how the file stores it
     show_contours: bool = True
     contour_labels: bool = True
@@ -148,13 +152,15 @@ def hillshade(grid: Grid, d: array, azimuth: float = 315, altitude: float = 45) 
     return out
 
 
-def _colour(t: float) -> tuple[int, int, int]:
-    t = min(1.0, max(0.0, t))
-    for (t0, c0), (t1, c1) in pairwise(RAMP):
-        if t <= t1:
-            f = (t - t0) / (t1 - t0)
+def depth_colour(depth: float) -> tuple[int, int, int]:
+    """A depth's colour (m, positive down) on the fixed scale."""
+    if depth <= DEPTH_STOPS[0][0]:
+        return DEPTH_STOPS[0][1]
+    for (d0, c0), (d1, c1) in pairwise(DEPTH_STOPS):
+        if depth <= d1:
+            f = (depth - d0) / (d1 - d0)
             return tuple(round(a + (b - a) * f) for a, b in zip(c0, c1, strict=True))  # type: ignore[return-value]
-    return RAMP[-1][1]
+    return DEPTH_STOPS[-1][1]
 
 
 def png(width: int, height: int, rgba: bytes | bytearray) -> bytes:
@@ -174,14 +180,22 @@ def png(width: int, height: int, rgba: bytes | bytearray) -> bytes:
 
 
 def water_range(lo: float, hi: float) -> tuple[float, float]:
-    """The colour ramp over the water only: land has its own colour."""
+    """The depth range over the water only (for the automatic contour interval)."""
     return (max(lo, 0.0), hi) if hi > 0 else (lo, hi)
 
 
-def map_image(grid: Grid, d: array, lo: float, hi: float) -> tuple[bytes, list[list[float]]]:  # type: ignore[type-arg]
+def map_image(
+    grid: Grid,
+    d: array,  # type: ignore[type-arg]
+    max_pixels: int = MAX_IMAGE_PIXELS,
+) -> tuple[bytes, list[list[float]]]:
     """PNG covering the grid's lat/lon bounds (rows linear in Web Mercator y) and
-    those bounds [[south, west], [north, east]]."""
+    those bounds [[south, west], [north, east]]. Colours: the fixed scale (DEPTH_STOPS)."""
     south, west, north, east = _bounds(grid)
+    # land is left out (transparent): near the shore a grid's cells are too coarse to say
+    # where the water starts (a harbour can come out as land); the downloaded shoreline, or
+    # the background map, shows the land. Water shading ignores the land's relief.
+    d = array("f", (v if math.isnan(v) or v > 0 else 0.0 for v in d))
     shade = hillshade(grid, d)
     cx, cy = grid.cell_size_m()
     lat0 = math.radians((south + north) / 2)
@@ -189,8 +203,8 @@ def map_image(grid: Grid, d: array, lo: float, hi: float) -> tuple[bytes, list[l
     height_m = (north - south) * 110_574
     scale = min(cx, cy)  # output pixel ≈ source cell
     ow, oh = max(1, round(width_m / scale)), max(1, round(height_m / scale))
-    if ow * oh > MAX_IMAGE_PIXELS:
-        f = math.sqrt(MAX_IMAGE_PIXELS / (ow * oh))
+    if ow * oh > max_pixels:
+        f = math.sqrt(max_pixels / (ow * oh))
         ow, oh = max(1, int(ow * f)), max(1, int(oh * f))
 
     def merc(lat: float) -> float:
@@ -198,7 +212,6 @@ def map_image(grid: Grid, d: array, lo: float, hi: float) -> tuple[bytes, list[l
 
     y_top, y_bottom = merc(north), merc(south)
     rgba = bytearray(ow * oh * 4)
-    span = (hi - lo) or 1.0
     for r in range(oh):
         my = y_top + (y_bottom - y_top) * (r + 0.5) / oh
         lat = math.degrees(2 * math.atan(math.exp(my)) - math.pi / 2)
@@ -210,9 +223,9 @@ def map_image(grid: Grid, d: array, lo: float, hi: float) -> tuple[bytes, list[l
             if not (0 <= col < grid.width and 0 <= row < grid.height):
                 continue
             v = d[row * grid.width + col]
-            if math.isnan(v):
+            if math.isnan(v) or v <= 0:
                 continue
-            red, green, blue = LAND_RGB if v < 0 else _colour((v - lo) / span)
+            red, green, blue = depth_colour(v)
             s = shade[row * grid.width + col]
             k = 0.45 + 0.75 * (0.5 if math.isnan(s) else s)
             i = (r * ow + c) * 4
@@ -263,7 +276,7 @@ def prepare(
     if not valid:
         raise ValueError("the grid has no data (all cells empty)")
     lo, hi = water_range(_percentile(valid, 0.02), _percentile(valid, 0.98))
-    image, bounds = map_image(grid, d, lo, hi)
+    image, bounds = map_image(grid, d)
     facts = {
         "epsg": grid.epsg,
         "crs": " · ".join(filter(None, [grid.crs_name, f"EPSG:{grid.epsg}"])),
@@ -321,7 +334,9 @@ def prepare_image(img: Image) -> tuple[dict[str, Any], bytes]:
 
 # Raised when contours come out differently: files built before are rebuilt (api/bathy.py).
 # 2: hills and hollows (closed rings) were lost in the simplification before.
-CONTOURS_VERSION = 2
+# 3: no lines at 0 m and above (land).
+# 4: built with the layer's values (elevation/depth), not a new guess (land and sea flipped).
+CONTOURS_VERSION = 4
 
 
 def nice_interval(lo: float, hi: float, levels: int = CONTOUR_LEVELS) -> float:
@@ -331,10 +346,14 @@ def nice_interval(lo: float, hi: float, levels: int = CONTOUR_LEVELS) -> float:
     return min((m * exp for m in (1, 2, 5, 10)), key=lambda step: abs(math.log(step / raw)))
 
 
-def _smoothed(grid: Grid, d: array) -> tuple[list[float], int, int, int]:  # type: ignore[type-arg]
-    """Block means (at most MAX_CONTOUR_SIDE per side), then a 3x3 mean: contours of
+def _smoothed(
+    grid: Grid,
+    d: array,  # type: ignore[type-arg]
+    max_side: int = MAX_CONTOUR_SIDE,
+) -> tuple[list[float], int, int, int]:
+    """Block means (at most ``max_side`` per side), then a 3x3 mean: contours of
     raw survey grids are ragged with noise. Gaps stay NaN. Returns values, w, h, step."""
-    step = max(1, math.ceil(max(grid.width, grid.height) / MAX_CONTOUR_SIDE))
+    step = max(1, math.ceil(max(grid.width, grid.height) / max_side))
     w, h = math.ceil(grid.width / step), math.ceil(grid.height / step)
     blocks = []
     for r in range(h):
@@ -412,15 +431,20 @@ def _simplify_open(pts: list[tuple[float, float]], tol: float) -> list[tuple[flo
     return [p for p, k in zip(pts, keep, strict=True) if k]
 
 
-def contours(grid: Grid, d: array, interval: float) -> dict[str, Any]:  # type: ignore[type-arg]
+def contours(
+    grid: Grid,
+    d: array,  # type: ignore[type-arg]
+    interval: float,
+    max_side: int = MAX_CONTOUR_SIDE,
+) -> dict[str, Any]:
     """Depth contours as a GeoJSON FeatureCollection of LineStrings (lon, lat) with
     ``depth`` (m, positive down) and ``index`` (every INDEX_EVERY-th level)."""
-    v, w, h, step = _smoothed(grid, d)
+    v, w, h, step = _smoothed(grid, d, max_side)
     valid = [x for x in v if not math.isnan(x)]
     if not valid or interval <= 0:
         return {"type": "FeatureCollection", "interval": interval, "version": CONTOURS_VERSION,
                 "features": []}  # fmt: skip
-    first = math.ceil(min(valid) / interval)
+    first = max(1, math.ceil(min(valid) / interval))  # under water only: no land contours
     last = math.floor(max(valid) / interval)
     # segments per level, as pairs of edge keys; an edge key names the grid edge the
     # point lies on, so neighbouring cells share it and the pieces join up exactly

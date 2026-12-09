@@ -8,7 +8,7 @@ const M_PER_DEG_LAT = 110_574, M_PER_DEG_LON = 111_320; // as core/depthdownload
 const EMODNET_STEP = 1 / 960; // degrees: its cells are square in degrees, not metres
 const POLL_MS = 1500;
 
-export function initDepthDownload({ imported }) {
+export function initDepthDownload({ imported, changed }) {
   const st = { sources: [], maxCells: 16_000_000, layers: [], jobs: [], timer: null, drawing: false, start: null };
   const fields = { n: $("dl-n"), s: $("dl-s"), w: $("dl-w"), e: $("dl-e") };
 
@@ -89,6 +89,7 @@ export function initDepthDownload({ imported }) {
    *  finest cell size that fits is chosen unless the cell size was just picked by hand. */
   function update(fit, keepCell = false) {
     const b = box(), src = source();
+    changed?.(b);
     const out = $("dl-estimate");
     $("dl-start").disabled = true;
     if (!b || !src) { area.remove(); out.textContent = "Draw or type an area."; return; }
@@ -185,6 +186,8 @@ export function initDepthDownload({ imported }) {
   pollJobs();
 
   return {
+    map,
+    box,
     /** The imported grids, drawn as grey outlines (what is there already). */
     layers(list) {
       st.layers = list;

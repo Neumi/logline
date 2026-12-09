@@ -282,14 +282,21 @@ code.copy:hover { outline: 1px solid var(--accent); }
 .bathy-card > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .25rem; }
 .bathy-card .row { flex-wrap: wrap; margin: .2rem 0 0; }
 .bathy-thumb { width: 96px; height: 96px; object-fit: contain; background: #0d1117; border: 1px solid var(--border); border-radius: 4px; flex: none; }
-.bathy-ramp { display: flex; align-items: center; gap: .4rem; font: .75em var(--mono); color: var(--muted); white-space: nowrap; }
-.bathy-ramp i { flex: 0 1 12rem; min-width: 5rem; height: .55rem; border-radius: 2px;
-  background: linear-gradient(90deg, #f0f9a8, #8fe0b5 20%, #48c2d2 45%, #3989c6 70%, #3e4fa6 88%, #2a186c); }
 .small { font-size: .8em; }
 /* a depth grid's pane (nav.js depthPane): image, then its contour lines, then their labels */
 .depth-pane > img { z-index: 0 !important; } /* Leaflet sets its own */
 .depth-pane > svg, .depth-pane > canvas { z-index: 1; }
 .depth-pane > .contour-label { z-index: 2 !important; }
+/* seamark area names along their outline, overhead clearances (shore.js): magenta italic */
+.area-name span { position: absolute; white-space: nowrap; font: italic 600 10.5px system-ui, sans-serif;
+  color: #b0128c; text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff; }
+.clearance-label span { color: #2b3138; font-style: normal; }
+.lane-arrow svg { position: absolute; overflow: visible; }
+/* seabed type letters (seamarks.js): small italic, as on paper charts */
+.seabed-label span { position: absolute; transform: translate(-50%, -50%); white-space: nowrap;
+  font: italic 10px system-ui, sans-serif; color: #3a4048; text-shadow: 0 0 2px #fff, 0 0 2px #fff; }
+/* charted depth of a dredged area / harbour basin (shore.js): italic, as on paper charts */
+.depth-area-label span { transform: translate(-50%, -50%); font-style: italic; }
 .contour-label span { position: absolute; white-space: nowrap; font: 600 10px var(--mono); color: #0b0e14;
   text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff; }
 #map.world-on { background: #5fa3c9; } /* shallow water: where the depth bands stop short of the coastline (Natural Earth) */
@@ -312,9 +319,11 @@ code.copy:hover { outline: 1px solid var(--accent); }
 .layers-legend + .layers-legend:not([hidden]) { border-top: 1px solid #ddd; margin-top: 6px; padding-top: 5px; }
 .layers-legend > b { display: block; font: 600 11px system-ui, sans-serif; margin-bottom: 2px; }
 .layers-legend-item { margin-top: 4px; }
-.layers-legend .bathy-ramp { color: #555; font-size: 11px; }
-.layers-legend .bathy-ramp span { flex: none; max-width: 6rem; overflow: hidden; text-overflow: ellipsis; }
-.layers-legend .bathy-ramp i { flex: 1 1 auto; min-width: 3rem; }
+.depth-scale { margin: .2rem .6rem .5rem .3rem; min-width: 11rem; }
+.depth-scale i { display: block; height: .55rem; border-radius: 2px; border: 1px solid #0002; }
+.depth-scale div { position: relative; height: 1.1em; font: 10px var(--mono); color: #555; }
+.depth-scale span { position: absolute; top: 1px; transform: translateX(-50%); white-space: nowrap; }
+.depth-scale span:last-child { transform: translateX(-30%); }
 .layers-legend .muted { color: #777; }
 .world-bands { display: flex; flex-wrap: wrap; gap: 2px 0; }
 .layers-legend .world-band { margin: 0 .5rem 0 0; }
@@ -340,13 +349,34 @@ header .brand { display: flex; align-items: center; gap: .4rem; font-weight: 700
 main.plotter { display: grid; grid-template-columns: 1fr 300px; padding: 0; height: 100%; min-height: 0; }
 .chart-wrap { position: relative; min-height: 0; }
 #map { position: absolute; inset: 0; background: #0b1d33; }
-.chart-toolbar {
-  position: absolute; top: 10px; left: 56px; z-index: 800; display: flex; gap: .3rem; flex-wrap: wrap;
+/* navigation tools: icon buttons in the map's left column, as Leaflet's zoom buttons */
+.chart-tools { display: flex; flex-direction: column; background: #fff; }
+.chart-tools button {
+  width: 30px; height: 30px; padding: 0; margin: 0; display: grid; place-items: center;
+  background: #fff; color: #222; border: 0; border-bottom: 1px solid #ccc; border-radius: 0; cursor: pointer;
 }
-.chart-toolbar button { background: rgba(22, 27, 34, .92); }
-.chart-toolbar button.on { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+.chart-tools button:first-child { border-radius: 2px 2px 0 0; }
+.chart-tools button:last-child { border-radius: 0 0 2px 2px; border-bottom: 0; }
+.chart-tools button:hover { background: #f4f4f4; }
+.chart-tools button.on { background: #1f6feb; color: #fff; }
+.chart-tools button.mob { background: #d73a49; color: #fff; }
+.chart-tools button.mob:hover { background: #b62f3c; }
+.chart-tools svg, .panel-tab svg {
+  width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.chart-tools svg .fill { fill: currentColor; stroke: none; }
+/* the side panel's handle: a small arrow tab at the chart's top right edge */
+.panel-tab {
+  position: absolute; top: 10px; right: 0; z-index: 800; width: 18px; height: 44px; padding: 0;
+  display: grid; place-items: center; background: rgba(22, 27, 34, .92); color: #c9d1d9;
+  border: 1px solid var(--border); border-right: 0; border-radius: 4px 0 0 4px; cursor: pointer;
+}
+.panel-tab:hover { color: #fff; background: rgba(40, 46, 56, .95); }
+.panel-tab svg { width: 14px; height: 14px; transition: transform .15s; }
+main.plotter.side-hidden .panel-tab svg { transform: rotate(180deg); } /* closed: points left, "open" */
+.chart-wrap .leaflet-top.leaflet-right { right: 18px; } /* the layers button clear of the tab */
 .tool-hint {
-  position: absolute; top: 52px; left: 56px; z-index: 800; display: flex; gap: .5rem; align-items: center;
+  position: absolute; top: 10px; left: 56px; z-index: 800; display: flex; gap: .5rem; align-items: center;
   background: rgba(22, 27, 34, .95); border: 1px solid var(--border); border-radius: 4px; padding: .35rem .6rem;
 }
 .tool-active #map, .tool-active .leaflet-container { cursor: crosshair; }
@@ -412,3 +442,141 @@ main.plotter { display: grid; grid-template-columns: 1fr 300px; padding: 0; heig
 .points-table input { width: 100%; box-sizing: border-box; }
 .points-table td { padding: .15rem .25rem; }
 .hull-preview { width: 100%; max-width: 360px; height: 200px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; }
+
+/* ---------- windows (widgets.js): sizes and the layout editor ---------- */
+.inst-grid .size-m, .inst-grid .size-l { grid-column: span 2; }
+.inst-grid .size-l .inst-value { font-size: 2.6rem; }
+.inst-small .inst-value { font-size: 1.05rem; line-height: 1.5; }
+.inst-grid .inst-navbox { padding: .4rem .6rem; }
+.inst-navbox .inst-label { font-size: .85rem; color: var(--text); margin-bottom: .2rem; }
+.inst-page .inst-navbox .nav-row { font-size: 1.15rem; padding: .2rem 0; }
+.inst-page .inst-navbox .inst-label { font-size: 1.1rem; }
+.inst-page .inst-small .inst-value { font-size: 1.9rem; line-height: 1.3; }
+@media (min-width: 560px) {
+  .inst-page .size-m, .inst-page .size-l { grid-column: span 2; }
+  .inst-page .size-l { grid-row: span 2; }
+  .inst-page .size-l .inst-value { font-size: 6rem; }
+  .inst-page .size-l canvas.spark { height: 110px; }
+}
+.inst { position: relative; }
+.editing .inst { outline: 1px dashed var(--muted); outline-offset: -1px; cursor: grab; }
+.editing .inst.dragging { opacity: .4; }
+.editing .inst.drop { outline: 2px solid var(--accent); }
+.inst-edit {
+  display: flex; flex-wrap: wrap; gap: 2px; align-items: center; margin: -.1rem -.2rem .25rem;
+  background: rgba(13, 17, 23, .92); border: 1px solid var(--border); border-radius: 4px; padding: 1px;
+}
+.inst-edit .grip { margin-right: auto; }
+.inst-edit button { padding: 0 .4rem; font-size: .8rem; line-height: 1.5; }
+.inst-edit .grip { color: var(--muted); padding: 0 .2rem; cursor: grab; }
+.inst-add { border-style: dashed; color: var(--accent); font-weight: 600; min-height: 4rem; cursor: pointer; }
+.inst-bar { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; padding: .5rem 1rem 0; }
+.inst-tabs { display: flex; flex-wrap: wrap; gap: .25rem; }
+.inst-tabs button.on { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+
+/* ---------- dialogs ---------- */
+dialog.dlg {
+  background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0;
+  width: min(640px, calc(100vw - 2rem)); max-height: calc(100vh - 3rem); box-shadow: 0 12px 40px rgba(0, 0, 0, .55);
+}
+dialog.dlg::backdrop { background: rgba(0, 0, 0, .5); }
+.dlg-head { display: flex; align-items: center; padding: .6rem 1rem; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); }
+.dlg-head b { flex: 1; }
+.dlg-x { border: 0; background: none; font-size: 1.3rem; line-height: 1; padding: 0 .3rem; color: var(--muted); }
+.dlg-body { padding: .6rem 1rem 1rem; }
+.pick-group h3 { margin: .6rem 0 .3rem; color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
+.pick-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: .35rem; }
+.pick-item { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: .1rem; padding: .4rem .6rem; }
+.pick-item:hover { border-color: var(--accent); }
+.pick-item.used b::after { content: " ✓"; color: var(--ok); }
+
+/* ---------- context menu (ctxmenu.js) ---------- */
+.ctx-menu {
+  position: fixed; z-index: 3000; min-width: 230px; max-width: 340px; padding: .25rem 0;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .55);
+}
+.ctx-title { padding: .3rem .8rem .4rem; border-bottom: 1px solid var(--border); margin-bottom: .2rem; font-size: .9rem; }
+.ctx-item {
+  display: flex; align-items: center; gap: .4rem; width: 100%; text-align: left; border: 0; border-radius: 0;
+  background: none; padding: .32rem .8rem .32rem .4rem;
+}
+.ctx-item:hover:not([disabled]), .ctx-item:focus-visible { background: color-mix(in srgb, var(--accent) 25%, var(--panel-2)); outline: none; }
+.ctx-item.primary .ctx-label { font-weight: 600; color: #fff; }
+.ctx-item.danger { color: var(--bad); }
+.ctx-check { width: 1rem; text-align: center; color: var(--ok); }
+.ctx-label { flex: 1; }
+.ctx-item kbd { font: .75rem var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; }
+.ctx-sep { height: 1px; background: var(--border); margin: .25rem 0; }
+@media (pointer: coarse) { .ctx-item { padding: .6rem .9rem .6rem .5rem; } }
+
+/* ---------- chart: side panel, route list, map marks ---------- */
+main.plotter.side-hidden { grid-template-columns: 1fr; }
+main.plotter.side-hidden .chart-side { display: none; }
+.side-tabs { display: flex; gap: .25rem; align-items: center; margin: -.1rem 0 .1rem; }
+.side-tabs button { padding: .25rem .6rem; }
+.side-tabs button.on { background: var(--border); color: #fff; }
+.side-reset { align-self: flex-start; }
+.route-panel { display: flex; flex-direction: column; gap: .3rem; min-height: 0; }
+.rp-head { display: flex; flex-direction: column; gap: .2rem; }
+.rp-head .row.tight { margin: 0; flex-wrap: nowrap; }
+.rp-head input[type=search] { min-width: 0; }
+.route-panel h3 { margin: .5rem 0 .2rem; font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.rp-item { background: var(--panel-2); border: 1px solid var(--border); border-left: 4px solid var(--border); border-radius: 4px; padding: .3rem .45rem; margin-bottom: .3rem; }
+.rp-item.selected { border-color: var(--accent); border-left-width: 4px; }
+.rp-item.hidden-route .rp-name { color: var(--muted); }
+.rp-wpt { border-left-width: 1px; padding: .2rem .45rem; }
+.rp-line { display: flex; align-items: center; gap: .3rem; cursor: pointer; min-width: 0; }
+.rp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+button.icon { padding: 0 .4rem; min-width: 1.8rem; line-height: 1.5; flex: none; }
+.rp-detail { margin-top: .3rem; }
+.rp-detail .row.tight { flex-wrap: wrap; }
+.rp-detail input[type=color] { width: 2.2rem; height: 1.9rem; padding: 0 .1rem; }
+table.legs { font-size: .8rem; margin-top: .35rem; }
+table.legs th, table.legs td { padding: .1rem .25rem; }
+table.legs td.num { white-space: nowrap; }
+.rp-draft { border: 1px dashed #ff4fd8; border-radius: 4px; padding: .4rem .5rem; background: color-mix(in srgb, #ff4fd8 8%, var(--panel-2)); }
+.leg-label span {
+  position: absolute; white-space: nowrap; font: 600 11px var(--mono); color: #fff; pointer-events: none;
+  background: rgba(13, 17, 23, .75); padding: 0 .3rem; border-radius: 3px;
+}
+.ring-label span { display: block; text-align: center; font: 600 10px var(--mono); color: #e6edf3; text-shadow: 0 0 2px #000, 0 0 3px #000; }
+.goto-mark { width: 18px; height: 18px; border: 3px solid #ff4fd8; border-radius: 50%; box-sizing: border-box; box-shadow: 0 0 0 2px rgba(0, 0, 0, .6); }
+.goto-mark::after { content: ""; display: block; width: 4px; height: 4px; margin: 4px; background: #ff4fd8; border-radius: 50%; }
+.ais-icon { background: none; border: 0; }
+.ais-icon svg { display: block; overflow: visible; }
+.ais-icon.danger svg { animation: blink 1s step-start infinite; }
+.alarm.alarm-ais { background: #b62324; }
+.leaflet-tooltip.ruler-label .muted { color: #aab; font-weight: normal; }
+.inst-grid .inst-edit button { padding: 0 .28rem; font-size: .72rem; }
+.inst-grid .inst-edit .grip { display: none; }
+
+/* ---------- downloaded seamarks (seamarks.js) ---------- */
+.seamark-icon { background: none; border: 0; }
+.seamark-icon svg { display: block; overflow: visible; filter: drop-shadow(0 0 1px rgba(255, 255, 255, .7)); }
+.leaflet-tooltip.seamark-label { background: rgba(255, 255, 255, .82); color: #111; border: 0; box-shadow: none; padding: 0 .3rem; font-size: .72rem; line-height: 1.25; }
+.leaflet-tooltip.seamark-label::before { display: none; }
+.leaflet-tooltip.seamark-label .muted { color: #555; }
+.seamark-popup details summary { cursor: pointer; color: #555; }
+.sector-dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; border: 1px solid #0006; vertical-align: -1px; }
+
+/* ---------- sonar (sonar.js): the Sonar page and the sonar window ---------- */
+.sonar { display: flex; gap: 4px; width: 100%; height: 100%; min-height: 0; }
+.sonar-main { position: relative; flex: 1; min-width: 0; background: #000; border-radius: 4px; overflow: hidden; }
+.sonar-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.sonar-ascan { width: 120px; height: 100%; display: block; border-radius: 4px; background: #05070b; }
+.sonar-depth { position: absolute; left: .5rem; top: .3rem; font-size: 2.2rem; font-weight: 700; color: #fff;
+  text-shadow: 0 0 4px #000, 0 0 8px #000; font-variant-numeric: tabular-nums; pointer-events: none; }
+.sonar.compact .sonar-depth { font-size: 1.3rem; left: .35rem; top: .1rem; }
+.sonar-info { position: absolute; left: .55rem; bottom: .25rem; font-size: .8rem; text-shadow: 0 0 3px #000; pointer-events: none; }
+.sonar.stale .sonar-depth { color: var(--muted); }
+.sonar-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 1rem; }
+.sonar-page { display: flex; flex-direction: column; gap: .5rem; padding: .5rem; min-height: 0; flex: 1; }
+.sonar-bar label { display: inline-flex; align-items: center; gap: .3rem; }
+.sonar-host { flex: 1; min-height: 240px; display: flex; }
+.inst.inst-sonar { display: flex; flex-direction: column; padding: .35rem .45rem; }
+.sonar-tile { flex: 1; display: flex; min-height: 120px; }
+.inst-sonar.size-m .sonar-tile { min-height: 170px; }
+.inst-sonar.size-l .sonar-tile { min-height: 300px; }
+.inst-page .inst-sonar .sonar-tile { min-height: 200px; }
+.inst-page .inst-sonar.size-l .sonar-tile { min-height: 420px; }
+.inst-sonar .inst-label a { color: inherit; text-decoration: none; }

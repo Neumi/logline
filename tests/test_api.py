@@ -22,7 +22,7 @@ def test_index_and_info(client: TestClient) -> None:
     info = client.get("/api/info").json()
     assert info["mode"] == "live" and info["user"] == "skipper"
     assert info["boat"]["id"] == "sailboat"
-    assert info["boat"]["channels"]["depth"] == "nmea.depth_below_transducer"
+    assert info["boat"]["channels"]["depth"] == "*.depth_below_transducer"
 
 
 def test_health(client: TestClient) -> None:

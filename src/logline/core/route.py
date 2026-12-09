@@ -64,13 +64,17 @@ class Route(_Strict):
 
 class ActiveNav(_Strict):
     """What the boat is navigating to: a route (``leg`` = index of the point it is
-    heading for, from 1) or a single waypoint, by record id. ``kind`` None: nothing."""
+    heading for, from 1) or a single waypoint, by record id, or a position on the chart
+    (``kind`` "position": ``lat``, ``lon``, ``name``; no record). ``kind`` None: nothing."""
 
-    kind: Literal["route", "waypoint"] | None = None
+    kind: Literal["route", "waypoint", "position"] | None = None
     id: str | None = None
     leg: int = Field(default=1, ge=1)
     reverse: bool = False
     started: str | None = None  # when it was activated (ISO)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    name: str | None = Field(default=None, max_length=100)
 
 
 # --- spherical geometry --------------------------------------------------------------
