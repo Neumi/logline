@@ -138,6 +138,7 @@ export function initPage() {
     h("span", { id: "conn", class: "badge bad" }, "offline"),
   );
   document.body.prepend(header);
+  favicon();
   if (inSettings(location.pathname)) {
     header.after(h("div", { class: "subnav" }, SETTINGS_TABS.map(([href, label]) =>
       h("a", { href, class: location.pathname === href ? "active" : null }, label))));
@@ -150,15 +151,24 @@ export function initPage() {
   connect();
 }
 
+// the logo: a log line trailing through the water (as on the project page, site/index.html)
+const LOGO_PATH = "M3 17c3-6 6 2 9-4s5-5 9-6";
+const LOGO_COLOR = "#58a6ff";
+
 function logo() {
-  // a log chip on its line, knots trailing behind
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "18");
-  svg.setAttribute("height", "18");
-  svg.innerHTML = '<path d="M3 6 L9 3 L9 11 Z" fill="#58a6ff"/><path d="M9 7 C13 9 15 13 21 15" stroke="#c9d1d9" stroke-width="1.6" fill="none"/>'
-    + '<circle cx="13" cy="10.4" r="1.4" fill="#c9d1d9"/><circle cx="17" cy="13.3" r="1.4" fill="#c9d1d9"/><circle cx="21" cy="15" r="1.4" fill="#c9d1d9"/>';
+  svg.setAttribute("width", "20");
+  svg.setAttribute("height", "20");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = `<path d="${LOGO_PATH}" fill="none" stroke="${LOGO_COLOR}" stroke-width="2.5" stroke-linecap="round"/>`;
   return svg;
+}
+
+function favicon() {
+  if (document.querySelector('link[rel="icon"]')) return;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${LOGO_PATH}" fill="none" stroke="${LOGO_COLOR}" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+  document.head.append(h("link", { rel: "icon", type: "image/svg+xml", href: `data:image/svg+xml,${encodeURIComponent(svg)}` }));
 }
 
 function summarize(health) {
