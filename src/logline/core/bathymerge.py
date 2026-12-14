@@ -33,18 +33,26 @@ class Part:
 
     grid: Grid
     depth: array  # type: ignore[type-arg]
+    # a window of a larger grid (core/depthtiles.py): where it starts in that grid and the
+    # grid's size, so the blending at the edge is measured from the whole grid's edge
+    col0: int = 0
+    row0: int = 0
+    full_width: int = 0  # 0: the window is the whole grid
+    full_height: int = 0
 
 
-def merged_cell_m(parts: list[Part], bounds: tuple[float, float, float, float]) -> float:
+def merged_cell_m(
+    parts: list[Part], bounds: tuple[float, float, float, float], max_cells: int = MAX_MERGED_CELLS
+) -> float:
     """The finest grid's cell, coarser if the merged grid would have too many cells."""
     s, w, n, e = bounds
     cell = min(min(p.grid.cell_size_m()) for p in parts)
     lat0 = math.radians((s + n) / 2)
     area = (n - s) * M_PER_DEG_LAT * (e - w) * M_PER_DEG_LON * math.cos(lat0)
-    return max(cell, math.sqrt(area / MAX_MERGED_CELLS))
+    return max(cell, math.sqrt(area / max_cells))
 
 
-def merge(parts: list[Part]) -> Grid:
+def merge(parts: list[Part], max_cells: int = MAX_MERGED_CELLS) -> Grid:
     """One grid (EPSG:4326, depths positive down) over all ``parts``; see the module."""
     if not parts:
         raise ValueError("no depth grids to merge")
@@ -53,20 +61,13 @@ def merge(parts: list[Part]) -> Grid:
     w = min(b[1] for b in outlines)
     n = max(b[2] for b in outlines)
     e = max(b[3] for b in outlines)
-    cell = merged_cell_m(parts, (s, w, n, e))
+    cell = merged_cell_m(parts, (s, w, n, e), max_cells)
     dlat = cell / M_PER_DEG_LAT
     dlon = cell / (M_PER_DEG_LON * math.cos(math.radians((s + n) / 2)))
     width, height = max(1, math.ceil((e - w) / dlon)), max(1, math.ceil((n - s) / dlat))
     lons = [w + (c + 0.5) * dlon for c in range(width)]
     lats = [n - (r + 0.5) * dlat for r in range(height)]
-
-    out = array("f", [math.nan]) * (width * height)
-    rest = array("f", [1.0]) * (width * height)  # weight still open for the grids below
-    land = array("f", [math.nan]) * (width * height)  # the first grid's land, if no water
-    for part, (ps, pw, pn, pe) in zip(parts, outlines, strict=True):
-        _add(part, out, rest, land, lats, lons, width, (ps, pw, pn, pe), cell)
-    for i in range(width * height):  # what the grids below did not fill: share it out
-        out[i] = out[i] / (1.0 - rest[i]) if rest[i] < 1.0 else land[i]
+    out = merge_onto(parts, outlines, lats, lons, cell)
     return Grid(
         width=width,
         height=height,
@@ -78,6 +79,27 @@ def merge(parts: list[Part]) -> Grid:
         epsg=4326,
         crs_name="WGS 84 (all depth grids merged)",
     )
+
+
+def merge_onto(
+    parts: list[Part],
+    outlines: list[tuple[float, float, float, float]],
+    lats: list[float],
+    lons: list[float],
+    cell: float,
+) -> array:  # type: ignore[type-arg]
+    """The merged depths at the cell centres ``lats`` x ``lons`` (row-major; rows need not
+    be evenly spaced: map tiles have Web Mercator rows), cells about ``cell`` metres.
+    ``outlines``: (south, west, north, east) of each part's whole grid."""
+    width, height = len(lons), len(lats)
+    out = array("f", [math.nan]) * (width * height)
+    rest = array("f", [1.0]) * (width * height)  # weight still open for the grids below
+    land = array("f", [math.nan]) * (width * height)  # the first grid's land, if no water
+    for part, outline in zip(parts, outlines, strict=True):
+        _add(part, out, rest, land, lats, lons, width, outline, cell)
+    for i in range(width * height):  # what the grids below did not fill: share it out
+        out[i] = out[i] / (1.0 - rest[i]) if rest[i] < 1.0 else land[i]
+    return out
 
 
 def _add(
@@ -102,6 +124,7 @@ def _add(
     # coarser than the merged cells: bilinear, so its cells do not show as blocks
     smooth = min(g.cell_size_m()) > cell * 1.3
     feather = FEATHER_CELLS * max(1.0, min(g.cell_size_m()) / cell)
+    full_w, full_h = part.full_width or g.width, part.full_height or g.height
     geographic = g.epsg == 4326
     if geographic:  # rows and columns of a lat/lon grid follow from lat and lon alone
         fx = {c: (lons[c] - g.x0) / g.dx - 0.5 for c in cols}
@@ -126,7 +149,8 @@ def _add(
                 if math.isnan(land[i]):
                     land[i] = v
                 continue
-            edge = min(x + 0.5, g.width - 0.5 - x, y + 0.5, g.height - 0.5 - y)
+            fx_, fy_ = x + part.col0, y + part.row0  # in the whole grid
+            edge = min(fx_ + 0.5, full_w - 0.5 - fx_, fy_ + 0.5, full_h - 0.5 - fy_)
             k = min(1.0, max(0.0, edge) / feather) if feather else 1.0
             if k <= 0:
                 continue

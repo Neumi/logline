@@ -339,6 +339,7 @@ export async function loadBathy() {
   mergeState = merged;
   for (const [, layer] of bathyLayers) { layerControl.removeLayer(layer); layer.remove(); }
   bathyLayers.clear();
+  if (depthTiles) { layerControl.removeLayer(depthTiles); depthTiles.remove(); depthTiles = null; }
   for (const [, c] of contourLayers) { layerControl.removeLayer(c.group); c.group.remove(); }
   contourLayers.clear();
   // all depth grids shown as one (api/bathy.py, merged on the server): one image and one
@@ -354,18 +355,30 @@ export async function loadBathy() {
     contour_labels: parts.some((b) => b.contour_labels),
   });
   bathyList = shown;
+  // the depth colours of all grids shown: map tiles drawn by the server at every zoom
+  // (core/depthtiles.py), in the lowest depth pane; without them (the demo) one image each
+  const tiles = merged.tiles;
+  if (tiles) {
+    depthTiles = L.tileLayer(`/api/bathy/tiles/{z}/{x}/{y}.png?v=${encodeURIComponent(tiles.key)}`, {
+      pane: depthPane(0), bounds: tiles.bounds, maxNativeZoom: tiles.maxzoom, maxZoom: 22, opacity: 1,
+    });
+    layerControl.addOverlay(depthTiles, "Bathymetry: depth grids");
+    depthTiles.addTo(map);
+  }
   const order = depthOrder(shown.filter((b) => b.id !== "_merged"));
   for (const b of shown) {
     const url = `/api/bathy/${encodeURIComponent(b.id)}.png?v=${encodeURIComponent(`${b.imported}-${b.image_style}`)}`;
     const image = b.kind === "image";
     const pane = image ? "imagery" : depthPane(b.id === "_merged" ? 0 : order.indexOf(b) + 1);
-    const img = image
-      ? new CornerImage(url, b.corners, b.image_size, { pane, opacity: b.opacity })
-      : L.imageOverlay(url, b.bounds, { pane, opacity: 1, interactive: false });
-    bathyLayers.set(b.id, img);
     const name = b.name.replace(/</g, "&lt;");
-    layerControl.addOverlay(img, `${image ? "Image" : "Bathymetry"}: ${name}`);
-    if (b.show_map) img.addTo(map);
+    if (image || !tiles) {
+      const img = image
+        ? new CornerImage(url, b.corners, b.image_size, { pane, opacity: b.opacity })
+        : L.imageOverlay(url, b.bounds, { pane, opacity: 1, interactive: false });
+      bathyLayers.set(b.id, img);
+      layerControl.addOverlay(img, `${image ? "Image" : "Bathymetry"}: ${name}`);
+      if (b.show_map) img.addTo(map);
+    }
     if (image) continue;
     const c = contourLayer(b, pane);
     contourLayers.set(b.id, c);
@@ -375,15 +388,18 @@ export async function loadBathy() {
   renderBathyLegend();
 }
 let mergeState = { state: "off" };
+let depthTiles = null; // L.tileLayer of all depth grids shown, when the server draws tiles
 
 function renderBathyLegend() {
   const on = (layer) => layer && map.hasLayer(layer);
+  // a grid's colours are on the map as its own image, or in the depth tiles
+  const coloured = (b) => on(bathyLayers.get(b.id)) || (on(depthTiles) && b.show_map);
   const shown = bathyList.filter((b) => b.kind !== "image"
-    && (on(bathyLayers.get(b.id)) || on(contourLayers.get(b.id)?.group)));
+    && (coloured(b) || on(contourLayers.get(b.id)?.group)));
   bathyLegendEl.hidden = !shown.length;
   syncLegends();
-  const anyMap = shown.some((b) => on(bathyLayers.get(b.id)));
-  const note = { building: "merging the depth grids into one …", failed: `could not merge the grids: ${mergeState.error}` }[mergeState.state];
+  const anyMap = shown.some(coloured);
+  const note = { building: "joining the contour lines of the grids …", failed: `could not join the contour lines: ${mergeState.error}` }[mergeState.state];
   bathyLegendEl.replaceChildren(h("b", {}, "Depth grids"), anyMap ? depthScaleEl() : null, ...shown.map((b) => {
     const interval = contourLayers.get(b.id)?.fc?.interval;
     return h("div", { class: "layers-legend-item", title: `${b.file} · ${fmt(b.cell_m, 1)} m cells` }, b.name,

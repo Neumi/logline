@@ -76,7 +76,8 @@ def test_merged_api(tmp_path: Path) -> None:
         post = {**HDR, "Content-Type": "image/tiff"}
         r = client.post("/api/bathy?name=A&file=a.tif", content=tiff(5, 10.0, CELL), headers=post)
         assert r.status_code == 201, r.text
-        assert client.get("/api/bathy/_merged").json() == {"state": "off"}  # one grid
+        one = client.get("/api/bathy/_merged").json()
+        assert one["state"] == "off" and one["tiles"]["maxzoom"] > 10  # one grid: its contours
         r = client.post("/api/bathy?name=B&file=b.tif", content=tiff(9, 10.01, CELL * 2),
                         headers=post)  # fmt: skip
         assert r.status_code == 201, r.text
@@ -89,12 +90,10 @@ def test_merged_api(tmp_path: Path) -> None:
         assert m["layers"] == ["a", "b"]  # the finer first
         (_, w), (_, e) = m["bounds"]
         assert w == pytest.approx(10.0, abs=1e-3) and e == pytest.approx(10.05, abs=1e-3)
-        image = client.get("/api/bathy/_merged.png")
-        assert image.status_code == 200 and image.content.startswith(b"\x89PNG")
         assert client.get("/api/bathy/_merged/contours").json()["type"] == "FeatureCollection"
         key = m["key"]
         b = next(x for x in client.get("/api/bathy").json() if x["id"] == "b")
         assert client.put("/api/bathy/b", json={**b, "show_map": False}, headers=HDR).is_success
-        assert client.get("/api/bathy/_merged").json() == {"state": "off"}  # one shown
+        assert client.get("/api/bathy/_merged").json()["state"] == "off"  # one shown
         assert client.put("/api/bathy/b", json={**b, "show_map": True}, headers=HDR).is_success
         assert client.get("/api/bathy/_merged").json()["key"] == key  # kept on disk

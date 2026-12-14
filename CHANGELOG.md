@@ -12,6 +12,9 @@ All notable changes. Versions follow [semantic versioning](https://semver.org); 
   grid takes a fraction of the memory (64 million cells: about 150 MB instead of several
   GB) and GeoTIFFs up to 4 GB can be imported (was 200 MB). The depth under the cursor
   now uses every cell of the grid.
+- The chart draws depth grids as map tiles, at the detail of each zoom: a large grid shows
+  its full detail when zoomed in (before, each grid was one image of at most 2 million
+  pixels, and all grids together one of 8 million). Tiles are drawn on first view and kept.
 - Browser demo: the Web Serial source's port has the same list: the ports this browser
   may use, and "Allow another port…", which opens the browser's port chooser.
 
