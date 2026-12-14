@@ -1,6 +1,7 @@
 // Build input forms from the JSON schema of a plugin's pydantic Options model, so
 // every source/parser — including third-party plugins — gets a settings form.
 import { h } from "/static/common.js";
+import { combo } from "/static/combo.js";
 
 /** Normalise a property schema: returns {type, nullable, enum, items, ...}. */
 function describe(prop) {
@@ -22,8 +23,12 @@ function scalarArray(d) {
  * Render a form for `schema` filled with `values`.
  * Returns {el, read()}; read() returns the options object (unset fields omitted so
  * defaults apply) or throws an Error listing invalid fields.
+ * `choices`: for text fields marked "x-choices" in the schema (e.g. "serial-ports"),
+ * {name: {options, empty, onopen}}: a text field with a drop-down of suggestions
+ * (combo.js); `options` as for combo(), `onopen(box)` runs when the field gets the focus
+ * (box: the combo, whose refresh() shows changed options).
  */
-export function schemaForm(schema, values = {}) {
+export function schemaForm(schema, values = {}, choices = {}) {
   const required = new Set(schema.required || []);
   const fields = [];
   const el = h("div", { class: "form" });
@@ -60,6 +65,12 @@ export function schemaForm(schema, values = {}) {
         }
         return n;
       };
+    } else if (d.type === "string" && choices[d["x-choices"]]) {
+      const c = choices[d["x-choices"]];
+      const box = combo({ value: value ?? "", options: c.options, placeholder: d.default ?? "", empty: c.empty, attrs: { id } });
+      if (c.onopen) box.input.addEventListener("focus", () => c.onopen(box));
+      input = box.el;
+      read = () => (box.input.value === "" ? undefined : box.input.value);
     } else if (d.type === "string") {
       input = h("input", { id, type: "text", placeholder: d.default ?? "" });
       if (value !== undefined && value !== null) input.value = value;

@@ -3,6 +3,38 @@
 import { $, api, fmt, h, initPage, onLive, serverNow, toast } from "/static/common.js";
 import { schemaForm } from "/static/forms.js";
 
+// ---------- serial ports (the port pickers: fields marked "x-choices": "serial-ports") ----------
+let serialPorts = [];
+let serialScan = null;
+
+/** Scan the server's serial ports again (one scan at a time); [] if it cannot. */
+function scanSerialPorts() {
+  serialScan ??= api("/api/serial-ports")
+    .then((ports) => { serialPorts = ports; })
+    .catch(() => { serialPorts = []; })
+    .finally(() => { serialScan = null; });
+  return serialScan;
+}
+
+/** Each port as a choice: its stable /dev/serial/by-id name first (Linux), then the device. */
+function serialChoices() {
+  return serialPorts.flatMap((p) => {
+    const what = p.description ? ` — ${p.description}` : "";
+    return [
+      ...(p.by_id ? [{ value: p.by_id, label: `${p.by_id}${what} (stays the same when replugged)` }] : []),
+      { value: p.device, label: `${p.device}${what}` },
+    ];
+  });
+}
+
+const CHOICES = {
+  "serial-ports": {
+    options: serialChoices,
+    empty: "No serial ports found on the computer running Logline",
+    onopen: (box) => scanSerialPorts().then(box.refresh),
+  },
+};
+
 const st = {
   plugins: null,
   sources: [],          // [{config, status}]
@@ -260,7 +292,8 @@ function settingsForm(config) {
   const buildOptions = (values) => {
     const p = st.plugins.sources[kind.value];
     kindDoc.textContent = p.doc;
-    optForm = schemaForm(p.schema, values);
+    if (Object.values(p.schema.properties || {}).some((d) => d["x-choices"] === "serial-ports")) scanSerialPorts();
+    optForm = schemaForm(p.schema, values, CHOICES);
     optBox.replaceChildren(h("legend", {}, `Connection options · ${kind.value}`), optForm.el);
   };
   const buildParser = (values) => {
