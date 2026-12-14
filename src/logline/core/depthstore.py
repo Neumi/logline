@@ -18,15 +18,19 @@ written: one pass over the file. Layers imported before this keep their ``<id>.t
 
 import json
 import math
+import os
 import shutil
 import sys
 import threading
 from array import array
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from logline.core.geotiff import FileBytes, Grid, GridReader
+
+if TYPE_CHECKING:
+    from logline.core.depthdownload import Mosaic
 
 STORE_VERSION = 1
 MIN_SIDE = 256  # the coarsest level has at most this many cells per side
@@ -66,16 +70,22 @@ def _percentile(sorted_values: list[float], p: float) -> float:
 
 
 def build(
-    reader: GridReader, path: Path, progress: Callable[[float], None] | None = None
+    reader: "GridReader | Mosaic",
+    path: Path,
+    progress: Callable[[float], None] | None = None,
+    l0: Path | None = None,
 ) -> "StoredGrid":
     """Writes the folder ``path`` (replacing it) from a GeoTIFF read block by block.
-    ``progress`` gets the share of rows done (0..1)."""
+    ``progress`` gets the share of rows done (0..1). ``l0``: a file already holding
+    level 0 as written here (core/depthdownload.py Mosaic): moved in, not written."""
     g = reader.grid
     sizes = level_sizes(g.width, g.height)
     tmp = path.with_name(path.name + ".building")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    files = [open(tmp / f"L{k}.f32", "wb") for k in range(len(sizes))]  # noqa: SIM115
+    files = [open(tmp / f"L{k}.f32", "wb") for k in range(1 if l0 else 0, len(sizes))]  # noqa: SIM115
+    if l0:
+        files.insert(0, open(os.devnull, "wb"))  # noqa: SIM115
     pending: list[array[float] | None] = [None] * len(sizes)
     stride = max(1, g.width * g.height // SAMPLE)
     sample: list[float] = []
@@ -120,6 +130,8 @@ def build(
     finally:
         for f in files:
             f.close()
+    if l0:
+        l0.replace(tmp / "L0.f32")
     sample.sort()
     stats: dict[str, Any] = {"cells": g.width * g.height, "valid": valid}
     if valid:

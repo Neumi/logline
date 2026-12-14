@@ -13,14 +13,21 @@ into one GeoTIFF request; the file is then imported like an uploaded depth grid
 """
 
 import math
+from array import array
+from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlencode
 
 from pydantic import BaseModel, Field, model_validator
 
+from logline.core.geotiff import FileBytes, GeoTiffError, Grid, GridReader
+
 M_PER_DEG_LAT = 110_574.0
 M_PER_DEG_LON = 111_320.0  # at the equator; times cos(latitude)
-MAX_CELLS = 16_000_000  # per download: ~64 MB as float32 (imports take up to 200 MB)
+MAX_CELLS = 256_000_000  # per download: ~1 GB as float32, fetched in pieces
+PIECE_CELLS = 16_000_000  # per request to a service (~64 MB): larger ones are split up
+OVERLAP = 2  # cells: neighbouring pieces overlap, so no cell at a seam is missed
 
 
 @dataclass(frozen=True)
@@ -179,6 +186,104 @@ def url(r: DownloadRequest) -> str:
         "https://gis.ngdc.noaa.gov/arcgis/rest/services/DEM_mosaics/DEM_global_mosaic/ImageServer"
     )
     return f"{base}/exportImage?" + urlencode(q)
+
+
+@dataclass
+class Piece:
+    """One request of a download in pieces, and the cells it fills in the whole
+    download's grid (``lattice``): columns c0..c1-1, rows r0..r1-1."""
+
+    request: DownloadRequest
+    window: tuple[int, int, int, int]  # c0, r0, c1, r1
+
+
+def lattice(r: DownloadRequest) -> Grid:
+    """The grid a download in pieces is put together on (EPSG:4326, no values): the
+    area in ``grid_size`` columns and rows."""
+    cols, rows = grid_size(r)
+    dx, dy = (r.east - r.west) / cols, (r.north - r.south) / rows
+    return Grid(cols, rows, array("f"), r.west, dx, r.north, -dy, 4326, "WGS 84")
+
+
+def pieces(r: DownloadRequest) -> list[Piece]:
+    """The requests for a download: one if it has at most PIECE_CELLS cells, else a
+    grid of areas each within PIECE_CELLS (with OVERLAP), those outside the source's
+    coverage left out."""
+    cols, rows = grid_size(r)
+    if cols * rows <= PIECE_CELLS:
+        return [Piece(r, (0, 0, cols, rows))]
+    g = lattice(r)
+    side = math.isqrt(PIECE_CELLS) - 2 * OVERLAP - 16  # room for rounding at the service
+    nx, ny = math.ceil(cols / side), math.ceil(rows / side)
+    cov = SOURCES[r.source].coverage
+    out = []
+    for j in range(ny):
+        r0, r1 = j * rows // ny, (j + 1) * rows // ny
+        north = g.y0 + max(0, r0 - OVERLAP) * g.dy
+        south = g.y0 + min(rows, r1 + OVERLAP) * g.dy
+        for i in range(nx):
+            c0, c1 = i * cols // nx, (i + 1) * cols // nx
+            west = g.x0 + max(0, c0 - OVERLAP) * g.dx
+            east = g.x0 + min(cols, c1 + OVERLAP) * g.dx
+            if cov and (
+                north <= cov[0][0] or south >= cov[1][0] or east <= cov[0][1] or west >= cov[1][1]
+            ):
+                continue
+            part = r.model_copy(update={"south": south, "north": north, "west": west, "east": east})
+            out.append(Piece(part, (c0, r0, c1, r1)))
+    return out
+
+
+class Mosaic:
+    """A download in pieces put together: the cells of ``lattice(r)`` in a raw float32
+    file (little-endian, NaN = no data, as core/depthstore.py's L0), filled piece by
+    piece (``paste``), then read row by row (``blocks``) to build the stored grid."""
+
+    def __init__(self, path: Path, grid: Grid) -> None:
+        self.path, self.grid = path, grid
+        row = array("f", [math.nan]) * grid.width
+        if row.itemsize != 4 or array("H", [1]).tobytes() != b"\x01\x00":
+            raise RuntimeError("needs a little-endian computer")  # as the stored grids
+        with open(path, "wb") as f:
+            for _ in range(grid.height):
+                f.write(row.tobytes())
+
+    def paste(self, tif: Path, window: tuple[int, int, int, int]) -> int:
+        """Fills the cells of ``window`` from the GeoTIFF ``tif`` (EPSG:4326): each cell
+        the nearest of the file's. Returns how many cells got a value."""
+        g = self.grid
+        c0, r0, c1, r1 = window
+        filled = 0
+        with open(tif, "rb") as f, open(self.path, "r+b") as out:
+            src = GridReader(FileBytes(f))
+            s = src.grid
+            if s.epsg != 4326:
+                raise GeoTiffError(f"the service sent EPSG:{s.epsg}, not latitude/longitude")
+            cols = [math.floor((g.x0 + (c + 0.5) * g.dx - s.x0) / s.dx) for c in range(c0, c1)]
+            cols = [c if 0 <= c < s.width else -1 for c in cols]
+            blocks: Iterator[tuple[int, array[float]]] = src.blocks()
+            start, block = 0, array("f")
+            for r in range(r0, r1):
+                sr = math.floor((g.y0 + (r + 0.5) * g.dy - s.y0) / s.dy)
+                if not 0 <= sr < s.height:
+                    continue
+                while sr >= start + len(block) // s.width:
+                    start, block = next(blocks)
+                if sr < start:
+                    continue
+                base = (sr - start) * s.width
+                row = array("f", (block[base + c] if c >= 0 else math.nan for c in cols))
+                filled += sum(1 for v in row if v == v)
+                out.seek((r * g.width + c0) * 4)
+                out.write(row.tobytes())
+        return filled
+
+    def blocks(self, rows: int = 64) -> Iterator[tuple[int, "array[float]"]]:
+        with open(self.path, "rb") as f:
+            for r0 in range(0, self.grid.height, rows):
+                block = array("f")
+                block.frombytes(f.read(min(rows, self.grid.height - r0) * self.grid.width * 4))
+                yield r0, block
 
 
 def default_name(r: DownloadRequest) -> str:

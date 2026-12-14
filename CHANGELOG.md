@@ -15,6 +15,8 @@ All notable changes. Versions follow [semantic versioning](https://semver.org); 
 - The chart draws depth grids as map tiles, at the detail of each zoom: a large grid shows
   its full detail when zoomed in (before, each grid was one image of at most 2 million
   pixels, and all grids together one of 8 million). Tiles are drawn on first view and kept.
+- Depth downloads can be up to 256 million cells (was 16 million). Areas over 16 million
+  cells are fetched in pieces, one after the other, and put together into one grid.
 - Browser demo: the Web Serial source's port has the same list: the ports this browser
   may use, and "Allow another port…", which opens the browser's port chooser.
 

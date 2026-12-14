@@ -1,4 +1,5 @@
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,14 @@ from pydantic import ValidationError
 from logline.api import bathy as bathy_api
 from logline.api.app import create_app
 from logline.config import AppConfig, StorageConfig
-from logline.core.depthdownload import DownloadRequest, check, default_name, grid_size, url
+from logline.core.depthdownload import (
+    MAX_CELLS,
+    DownloadRequest,
+    check,
+    default_name,
+    grid_size,
+    url,
+)
 from logline.core.runtime import Runtime
 from logline.plugins import Registry
 from test_bathy import HDR, make_tiff
@@ -199,3 +207,98 @@ def test_uploaded_grids_win_over_downloaded(tmp_path: Path) -> None:
             break
         time.sleep(0.05)
     assert v == (400.0, "coarse-up")  # the uploaded one, although the download is finer
+
+
+def test_large_areas_are_fetched_in_pieces() -> None:
+    from logline.core.depthdownload import OVERLAP, PIECE_CELLS, lattice, pieces
+
+    r = DownloadRequest(source="etopo", south=40, north=60, west=-10, east=20, cell_m=450)
+    cols, rows = grid_size(r)
+    assert PIECE_CELLS < cols * rows <= MAX_CELLS
+    parts = pieces(r)
+    assert len(parts) == math.ceil(cols / 3976) * math.ceil(rows / 3976)
+    covered = [[0] * cols for _ in range(rows)]
+    g = lattice(r)
+    for p in parts:
+        pc, pr = grid_size(p.request)
+        assert pc * pr <= PIECE_CELLS  # each request within the limit
+        c0, r0, c1, r1 = p.window
+        for row in covered[r0:r1]:
+            row[c0:c1] = [n + 1 for n in row[c0:c1]]
+        # the piece's area holds its cells and OVERLAP more (inside the whole area)
+        assert p.request.west <= g.x0 + max(0, c0 - OVERLAP) * g.dx + 1e-9
+        assert p.request.north >= g.y0 + max(0, r0 - OVERLAP) * g.dy - 1e-9
+    assert all(n == 1 for row in covered for n in row)  # every cell exactly once
+    # pieces outside the source's coverage are left out
+    europe = DownloadRequest(source="emodnet", south=10, north=40, west=-50, east=-30, cell_m=500)
+    assert all(p.request.north > 15 and p.request.west < -36 for p in pieces(europe))
+    with pytest.raises(ValueError, match="too large"):
+        check(DownloadRequest(source="gmrt", south=0, north=40, west=0, east=40, cell_m=50))
+
+
+def test_download_in_pieces_is_one_grid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fake ETOPO answering any area (depth from the position), pieces of 2500 cells:
+    one layer, every cell from the right piece, no seams."""
+    from logline.core import depthdownload
+
+    monkeypatch.setattr(depthdownload, "PIECE_CELLS", 2500)
+
+    def depth(lat: float, lon: float) -> float:
+        return 10 + (lat - 54) * 100 + (lon - 10) * 50
+
+    asked: list[str] = []
+
+    def service(request: httpx.Request) -> httpx.Response:
+        q = parse_qs(urlsplit(str(request.url)).query)
+        w, s, e, n = map(float, q["bbox"][0].split(","))
+        cols, rows = map(int, q["size"][0].split(","))
+        dx, dy = (e - w) / cols, (n - s) / rows
+        vals = [
+            -depth(n - (r + 0.5) * dy, w + (c + 0.5) * dx) for r in range(rows) for c in range(cols)
+        ]
+        asked.append(q["bbox"][0])
+        return httpx.Response(
+            200, content=make_tiff(vals, cols, rows, epsg=4326, origin=(w, n), cell=dx, cell_y=dy)
+        )
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        bathy_api.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(service), **kw),
+    )
+    rt = Runtime(
+        AppConfig(storage=StorageConfig(data_dir=tmp_path)),
+        registry=Registry.default(load_entry_points=False),
+    )
+    body = {
+        "source": "etopo",
+        "south": 54.0,
+        "north": 54.3,
+        "west": 10.0,
+        "east": 10.6,
+        "cell_m": 450,
+    }
+    with TestClient(create_app(rt)) as client:
+        r = client.post("/api/bathy/downloads", json=body, headers=HDR)
+        assert r.status_code == 202, r.text
+        assert r.json()["pieces"] == 9
+        for _ in range(200):
+            job = client.get("/api/bathy/downloads").json()[0]
+            if job["state"] not in ("downloading", "importing"):
+                break
+            time.sleep(0.05)
+        assert job["state"] == "done", job
+        assert len(asked) == 9 and job["piece"] == 9
+        layers = client.get("/api/bathy").json()
+        assert len(layers) == 1 and layers[0]["width"] == 87 and layers[0]["height"] == 74
+        assert layers[0]["coverage"] == 1.0  # no cell missed at a seam
+        for lat, lon in [(54.05, 10.05), (54.1, 10.2), (54.2, 10.4), (54.29, 10.59)]:
+            for _ in range(100):
+                got = client.get(f"/api/bathy/depth-at?lat={lat}&lon={lon}").json()["depth"]
+                if got is not None:
+                    break
+                time.sleep(0.05)
+            assert got == pytest.approx(depth(lat, lon), abs=3)  # within a cell's change
+        folder = tmp_path / "bathy"
+        assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]
