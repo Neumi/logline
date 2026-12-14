@@ -32,16 +32,16 @@ from logline.core.bathy import (
     IMAGE_STYLE,
     MAX_CONTOUR_SIDE,
     BathyLayer,
+    _bounds,
     contours,
     depths,
-    map_image,
     nice_interval,
     prepare_image,
     prepare_stored,
     stored_map_image,
     water_range,
 )
-from logline.core.bathymerge import MAX_MERGED_CELLS, MERGE_VERSION, Part, merge
+from logline.core.bathymerge import MERGE_VERSION, Part, merge
 from logline.core.bus import TOPIC_SETTINGS
 from logline.core.clock import isoformat, utc_now
 from logline.core.depthdownload import (
@@ -53,6 +53,7 @@ from logline.core.depthdownload import (
     url,
 )
 from logline.core.depthstore import build, ensure
+from logline.core.depthtiles import MAX_ZOOM, TILE_VERSION, TileGrid, max_zoom, render
 from logline.core.geotiff import FileBytes, GeoTiffError, GridReader, image_info, read_image
 from logline.core.runtime import Runtime
 from logline.storage.settings import JsonDocument
@@ -149,12 +150,12 @@ async def depth_at(
 
 
 # ---------- all depth grids merged into one (core/bathymerge.py) ----------
-# The chart shows one image and one set of contours over all depth grids shown, so
-# colours and contour lines run on where one grid ends. Built in the background when
-# the grids or their settings change; until then the chart shows the grids one by one.
-# Files: _merged.json (what it was built from), _merged.png, _merged.contours.json.gz.
+# The chart shows the depth colours of all grids shown as map tiles (core/depthtiles.py,
+# below) and one set of contours over them, so contour lines run on where one grid ends.
+# The contours are built in the background when the grids or their settings change;
+# until then the chart shows each grid's own. Files: _merged.json (what it was built
+# from), _merged.contours.json.gz.
 MERGED = "_merged"  # never a layer id (those start with a letter or digit)
-MERGED_IMAGE_PIXELS = 8_000_000  # about 35 m pixels over 100 x 80 km
 MERGED_CONTOUR_SIDE = 1600
 _merge: dict[str, Any] = {"task": None, "key": "", "error": ""}
 
@@ -182,22 +183,23 @@ def _merge_key(layers: list[BathyLayer], interval: float) -> str:
 
 
 def _build_merged(folder: Path, layers: list[BathyLayer], interval: float) -> dict[str, Any]:
+    cells = MERGED_CONTOUR_SIDE**2  # contours() block-means to this many anyway
     parts = []
-    for x in layers:  # each at a level small enough to hold (the result has at most as many)
+    for x in layers:  # each at a level small enough to hold (the result has fewer cells)
         store = ensure(folder, x.id)
-        grid = store.to_grid(store.level_for(max_cells=MAX_MERGED_CELLS))
+        grid = store.to_grid(store.level_for(max_cells=2 * cells))
         parts.append(Part(grid, depths(grid, x.values)[0]))
-    grid = merge(parts)
+    grid = merge(parts, cells)
     del parts
-    image, bounds = map_image(grid, grid.values, MERGED_IMAGE_PIXELS)
     fc = contours(grid, grid.values, interval, MERGED_CONTOUR_SIDE)
     body = gzip.compress(json.dumps(fc, separators=(",", ":")).encode(), 6)
-    for suffix, content in ((".png", image), (".contours.json.gz", body)):
-        tmp = folder / f"{MERGED}{suffix}.tmp"
-        tmp.write_bytes(content)
-        tmp.replace(folder / f"{MERGED}{suffix}")
+    tmp = folder / f"{MERGED}.contours.json.gz.tmp"
+    tmp.write_bytes(body)
+    tmp.replace(folder / f"{MERGED}.contours.json.gz")
+    (folder / f"{MERGED}.png").unlink(missing_ok=True)  # the merged image before map tiles
+    s, w, n, e = _bounds(grid)
     return {
-        "bounds": [[round(v, 7) for v in p] for p in bounds],
+        "bounds": [[round(s, 7), round(w, 7)], [round(n, 7), round(e, 7)]],
         "cell_m": round(grid.cell_size_m()[0], 1),
         "width": grid.width,
         "height": grid.height,
@@ -234,30 +236,107 @@ def _merged_meta(rt: Runtime) -> dict[str, Any] | None:
 
 @router.get("/api/bathy/_merged")
 async def merged(rt: RuntimeDep) -> dict[str, Any]:
-    """The merged depth grids: ``state`` "ready" (with ``key``, ``bounds``, ``layers``,
-    ``interval``), "building" (started now if needed), "failed" or "off" (fewer than two
-    grids shown: the chart shows them as they are)."""
+    """The depth grids shown, as one: ``tiles`` (``key``, ``bounds``, ``maxzoom``) for
+    the map tiles of their depth colours, absent when no grid is shown; and the merged
+    contours' ``state``: "ready" (with ``key``, ``bounds``, ``layers``, ``interval``),
+    "building" (started now if needed), "failed" or "off" (fewer than two grids shown:
+    each grid's own contours)."""
     layers = merge_inputs(_layers(rt))
+    tiles = await _tile_info(rt, layers)
+    extra = {"tiles": tiles} if tiles else {}
     if len(layers) < 2:
-        return {"state": "off"}
+        return {"state": "off", **extra}
     interval = merged_interval(layers)
     key = _merge_key(layers, interval)
     meta = _merged_meta(rt)
     if meta and meta.get("key") == key:
-        return {"state": "ready", **meta}
+        return {"state": "ready", **meta, **extra}
     if _merge["task"] is None:
         if _merge["error"] and _merge["key"] == key:
-            return {"state": "failed", "error": _merge["error"]}
+            return {"state": "failed", "error": _merge["error"], **extra}
         _merge["task"] = asyncio.create_task(_run_merge(rt, layers, interval, key))
-    return {"state": "building", "layers": [x.id for x in layers]}
+    return {"state": "building", "layers": [x.id for x in layers], **extra}
 
 
-@router.get("/api/bathy/_merged.png")
-async def merged_image(rt: RuntimeDep) -> FileResponse:
+# ---------- map tiles of the depth grids shown (core/depthtiles.py) ----------
+# Drawn when first asked for, then kept in _tiles/<key>/z/x/y.png until the grids shown
+# or their settings change (a new key; the old tiles are deleted then).
+TILES = "_tiles"
+_tile_grids: dict[str, list[TileGrid]] = {}  # key → the grids to draw (the latest key only)
+_tile_turns = asyncio.Semaphore(2)  # tiles drawn at once (pure Python: the rest waits)
+
+
+def _tile_key(layers: list[BathyLayer]) -> str:
+    facts = [(x.id, x.imported, x.values) for x in layers]
+    versions = (TILE_VERSION, MERGE_VERSION, IMAGE_STYLE)
+    return hashlib.sha1(json.dumps([facts, versions]).encode()).hexdigest()[:16]
+
+
+def _open_tile_grids(folder: Path, layers: list[BathyLayer]) -> list[TileGrid]:
+    grids = []
+    for x in layers:
+        try:
+            grids.append(TileGrid.of(ensure(folder, x.id), x.values))
+        except (OSError, ValueError) as e:  # one bad grid must not stop the rest
+            log.warning("bathymetry %s: not drawn on the map: %s", x.id, e)
+    return grids
+
+
+async def _tile_grids_for(rt: Runtime, layers: list[BathyLayer]) -> tuple[str, list[TileGrid]]:
+    key = _tile_key(layers)
+    if key not in _tile_grids:
+        _, folder = _store(rt)
+        grids = await asyncio.to_thread(_open_tile_grids, folder, layers)
+        _tile_grids.clear()
+        _tile_grids[key] = grids
+    return key, _tile_grids[key]
+
+
+async def _tile_info(rt: Runtime, layers: list[BathyLayer]) -> dict[str, Any] | None:
+    if not layers:
+        return None
+    key, grids = await _tile_grids_for(rt, layers)
+    if not grids:
+        return None
+    s = min(g.outline[0] for g in grids)
+    w = min(g.outline[1] for g in grids)
+    n = max(g.outline[2] for g in grids)
+    e = max(g.outline[3] for g in grids)
+    return {"key": key, "bounds": [[s, w], [n, e]], "maxzoom": max_zoom(grids)}
+
+
+def _draw_tile(folder: Path, key: str, grids: list[TileGrid], z: int, x: int, y: int) -> bytes:
+    path = folder / TILES / key / str(z) / str(x) / f"{y}.png"
+    if path.exists():
+        return path.read_bytes()
+    body = render(grids, z, x, y)
+    if not path.parent.exists():
+        for old in (folder / TILES).glob("*"):  # tiles of grids no longer shown like this
+            if old.name != key:
+                shutil.rmtree(old, ignore_errors=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{y}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_bytes(body)
+    tmp.replace(path)
+    return body
+
+
+@router.get("/api/bathy/tiles/{z}/{x}/{y}.png")
+async def depth_tile(rt: RuntimeDep, z: int, x: int, y: int) -> Response:
+    """A map tile of the depth grids shown (transparent where none has water). Cached
+    by the browser too: the map asks with ``?v=<key>``, a new key when anything changes."""
+    if not (0 <= z <= MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z):
+        raise HTTPException(404, "no such tile")
+    layers = merge_inputs(_layers(rt))
+    if not layers:
+        raise HTTPException(404, "no depth grid is shown")
+    key, grids = await _tile_grids_for(rt, layers)
     _, folder = _store(rt)
-    if not (folder / f"{MERGED}.png").exists():
-        raise HTTPException(404, "the depth grids are not merged yet")
-    return FileResponse(folder / f"{MERGED}.png", media_type="image/png")
+    async with _tile_turns:
+        body = await asyncio.to_thread(_draw_tile, folder, key, grids, z, x, y)
+    return Response(
+        body, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"}
+    )
 
 
 @router.get("/api/bathy/_merged/contours")
