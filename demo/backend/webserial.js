@@ -21,11 +21,38 @@ export async function grantedPorts() {
   return supported() ? (await navigator.serial.getPorts()).map(portId) : [];
 }
 
+// USB vendor ids of the usual serial adapters and receivers, for the port list
+const VENDORS = {
+  "0403": "FTDI", "067b": "Prolific", "1a86": "WCH (CH340)", "10c4": "Silicon Labs (CP210x)",
+  "1546": "u-blox", "2341": "Arduino", "2a03": "Arduino", "303a": "Espressif", "0483": "STMicroelectronics",
+  "1d6b": "Linux Foundation", "239a": "Adafruit",
+};
+
+/** One port for GET /api/serial-ports, in the shape of sources/serialports.py. */
+export function describePort(port) {
+  const id = portId(port);
+  const info = port.getInfo();
+  if (info.usbVendorId === undefined) {
+    return { device: id, by_id: null, description: info.bluetoothServiceClassId ? "Bluetooth serial port" : "serial port", hwid: "" };
+  }
+  const vendor = VENDORS[hex(info.usbVendorId)];
+  return { device: id, by_id: null, description: `USB serial${vendor ? `, ${vendor}` : ""}`,
+    hwid: `USB VID:PID=${hex(info.usbVendorId).toUpperCase()}:${hex(info.usbProductId).toUpperCase()}` };
+}
+
+/** GET /api/serial-ports in the demo: the ports this browser may use, and an entry that
+ * asks for another one (picking it is a click, which the browser's chooser needs). */
+export async function listPorts() {
+  if (!supported()) return [];
+  const ports = (await navigator.serial.getPorts()).map(describePort);
+  return [...ports, { action: "/api/serial-ports/request", label: "Allow another port… (the browser asks)" }];
+}
+
 export const WEBSERIAL_KIND = {
   title: "serial port in this browser (Web Serial)",
-  doc: "A device on a serial port of this computer, through the browser's Web Serial API: a USB-to-NMEA 0183 adapter, a GPS mouse, an AIS receiver. Choose the port with the button in the demo banner first. NMEA 0183 devices mostly send at 4800 baud, AIS receivers at 38400. Use with the nmea parser.",
+  doc: "A device on a serial port of this computer, through the browser's Web Serial API: a USB-to-NMEA 0183 adapter, a GPS mouse, an AIS receiver. Pick the port in the list (\"Allow another port…\" lets the browser ask for one), or use the button in the demo banner. NMEA 0183 devices mostly send at 4800 baud, AIS receivers at 38400. Use with the nmea parser.",
   properties: {
-    port: { type: "string", default: "", description: "USB vendor:product id (hex) of the port, e.g. 067b:2303; empty: the first port chosen" },
+    port: { type: "string", default: "", "x-choices": "serial-ports", description: "the port's USB vendor:product id (hex), e.g. 067b:2303; empty: the first port allowed" },
     baudrate: { type: "integer", default: 4800, enum: [4800, 9600, 19200, 38400, 57600, 115200] },
   },
 };

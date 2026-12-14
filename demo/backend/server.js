@@ -8,6 +8,7 @@ import { HttpError } from "./runtime.js";
 import { validate, ValidationError } from "./schema.js";
 import { NotFound } from "./store.js";
 import { dumpDoc, dumpSources, parseDoc } from "./toml.js";
+import { choosePort, listPorts } from "./webserial.js";
 
 const NOT_IN_DEMO = "Not available in the browser demo: this needs the Logline server (see the README).";
 const json = (body, status = 200) => ({ status, body });
@@ -110,6 +111,14 @@ export class Server {
     // --- sources ---
     const sourceDefaults = validate(models.SourceConfig, { name: "x", kind: "x" });
     this.on("GET", "/api/plugins", () => json(rt.plugins));
+    // the port pickers (as api/sources.py): the ports this browser may use (Web Serial)
+    this.on("GET", "/api/serial-ports", async () => json(await listPorts()));
+    this.on("POST", "/api/serial-ports/request", async () => {
+      try { return json({ device: await choosePort() }); } catch (e) {
+        if (e.name === "NotFoundError") throw new HttpError(400, "No port chosen.");
+        throw new HttpError(400, e.message);
+      }
+    });
     this.on("GET", "/api/sources", () => json([...rt.pipelines.values()].map((p) => ({ config: p.config, status: rt.sourceSummary(p) }))));
     this.on("GET", "/api/sources/export.toml", () =>
       file(`# Exported from the Logline browser demo — paste into your config file.\n# (webserial sources: use kind = "serial" with the port's device path on the server)\n\n${dumpSources(rt.configs(), sourceDefaults)}`, "application/toml", "sources.toml"));
