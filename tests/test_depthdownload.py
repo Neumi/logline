@@ -101,6 +101,11 @@ def test_download_is_imported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         assert layer["name"].startswith("ETOPO") and layer["file"] == "download:etopo"
         assert layer["depth_max"] == pytest.approx(4099)
         assert "exportImage" in asked[0]
+        # stored as levels on disk; the download itself is not kept, no temporary files
+        folder = tmp_path / "bathy"
+        assert (folder / job["layer"] / "meta.json").exists()
+        assert not (folder / f"{job['layer']}.tif").exists()
+        assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]
 
         r = client.post("/api/bathy/downloads", json={**body, "source": "gmrt"}, headers=HDR)
         failed = wait(r.json()["id"])

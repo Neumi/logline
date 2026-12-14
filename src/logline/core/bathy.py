@@ -15,12 +15,15 @@ import struct
 import zlib
 from array import array
 from itertools import pairwise
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from logline.core.geo import to_enu
 from logline.core.geotiff import Grid, Image
+
+if TYPE_CHECKING:
+    from logline.core.depthstore import StoredGrid
 
 MAX_IMAGE_PIXELS = 2_000_000  # map image, after resampling
 MAX_MESH_SIDE = 256  # 3D mesh points per side
@@ -95,8 +98,8 @@ class BathyLayer(BaseModel):
 def depths(grid: Grid, values: Literal["elevation", "depth"] | None = None) -> tuple[array, str]:  # type: ignore[type-arg]
     """Depth (m, positive down) per cell. Elevation grids (seafloor negative) are
     negated; grids with only positive numbers are taken as depths."""
-    valid = sorted(v for v in grid.values if not math.isnan(v))
-    if values is None:
+    if values is None:  # the median decides (sorting is for this only: large grids pass it)
+        valid = sorted(v for v in grid.values if not math.isnan(v))
         values = "depth" if valid and valid[len(valid) // 2] > 0 else "elevation"
     sign = 1.0 if values == "depth" else -1.0
     return array("f", (sign * v for v in grid.values)), values
@@ -188,10 +191,13 @@ def map_image(
     grid: Grid,
     d: array,  # type: ignore[type-arg]
     max_pixels: int = MAX_IMAGE_PIXELS,
+    bounds: tuple[float, float, float, float] | None = None,
 ) -> tuple[bytes, list[list[float]]]:
     """PNG covering the grid's lat/lon bounds (rows linear in Web Mercator y) and
-    those bounds [[south, west], [north, east]]. Colours: the fixed scale (DEPTH_STOPS)."""
-    south, west, north, east = _bounds(grid)
+    those bounds [[south, west], [north, east]]. Colours: the fixed scale (DEPTH_STOPS).
+    ``bounds`` (south, west, north, east): these instead of the grid's own, e.g. those of
+    the full grid when ``grid`` is a coarser level of it (core/depthstore.py)."""
+    south, west, north, east = bounds or _bounds(grid)
     # land is left out (transparent): near the shore a grid's cells are too coarse to say
     # where the water starts (a harbour can come out as land); the downloaded shoreline, or
     # the background map, shows the land. Water shading ignores the land's relief.
@@ -292,6 +298,47 @@ def prepare(
         "image_style": IMAGE_STYLE,
     }
     return facts, image, mesh(grid, d)
+
+
+def stored_map_image(store: "StoredGrid", values: Literal["elevation", "depth"]) -> bytes:
+    """The map image of a grid on disk, from a level of at most 2 x MAX_IMAGE_PIXELS
+    cells, placed by the full grid's bounds."""
+    level = store.to_grid(store.level_for(max_cells=2 * MAX_IMAGE_PIXELS))
+    return map_image(level, depths(level, values)[0], bounds=_bounds(store.header(0)))[0]
+
+
+def prepare_stored(
+    store: "StoredGrid", values: Literal["elevation", "depth"] | None = None
+) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
+    """As ``prepare``, from a grid on disk (core/depthstore.py): the facts from its
+    statistics, the map image and mesh from levels small enough to hold in memory."""
+    if not store.stats["valid"]:
+        raise ValueError("the grid has no data (all cells empty)")
+    read_as: Literal["elevation", "depth"] = values or store.guess_values()  # type: ignore[assignment]
+    s = store.depth_stats(read_as)
+    lo, hi = water_range(s["p02"], s["p98"])
+    full = store.header(0)
+    bounds = _bounds(full)
+    image = stored_map_image(store, read_as)
+    level = store.to_grid(store.level_for(max_side=2 * MAX_MESH_SIDE))
+    seafloor = mesh(level, depths(level, read_as)[0])
+    facts = {
+        "epsg": full.epsg,
+        "crs": " · ".join(filter(None, [full.crs_name, f"EPSG:{full.epsg}"])),
+        "width": full.width,
+        "height": full.height,
+        "cell_m": round(full.cell_size_m()[0], 3),
+        "bounds": [
+            [round(x, 7) for x in p] for p in ((bounds[0], bounds[1]), (bounds[2], bounds[3]))
+        ],
+        "depth_min": round(s["min"], 2),
+        "depth_max": round(s["max"], 2),
+        "coverage": round(store.stats["valid"] / store.stats["cells"], 3),
+        "values": read_as,
+        "color_range": [round(lo, 2), round(hi, 2)],
+        "image_style": IMAGE_STYLE,
+    }
+    return facts, image, seafloor
 
 
 def prepare_image(img: Image) -> tuple[dict[str, Any], bytes]:

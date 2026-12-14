@@ -625,7 +625,8 @@ def test_contours_keep_the_imported_values_on_mostly_land_grids(tmp_path: Path) 
     vals = [(20 - c) * 2.5 if c < 20 else -(c - 19) * 2.0 for r in range(h) for c in range(w)]
     tif = tmp_path / "grid.tif"
     tif.write_bytes(make_tiff(vals, w, h))
-    fc = json.loads(gzip.decompress(_build_contours(tif, 5, "elevation")))
+    # an older layer: only its .tif, the stored grid is built from it on first use
+    fc = json.loads(gzip.decompress(_build_contours(tmp_path, "grid", 5, "elevation")))
     levels = {f["properties"]["depth"] for f in fc["features"]}
     assert levels and max(levels) <= 20  # under water only: 5, 10, 15 (sea down to 18 m)
 

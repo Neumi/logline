@@ -16,6 +16,8 @@ import itertools
 import json
 import logging
 import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,16 +30,18 @@ from logline.api.deps import AuthorDep, RuntimeDep
 from logline.core.bathy import (
     CONTOURS_VERSION,
     IMAGE_STYLE,
+    MAX_CONTOUR_SIDE,
     BathyLayer,
     contours,
     depths,
     map_image,
     nice_interval,
-    prepare,
     prepare_image,
+    prepare_stored,
+    stored_map_image,
     water_range,
 )
-from logline.core.bathymerge import MERGE_VERSION, Part, merge
+from logline.core.bathymerge import MAX_MERGED_CELLS, MERGE_VERSION, Part, merge
 from logline.core.bus import TOPIC_SETTINGS
 from logline.core.clock import isoformat, utc_now
 from logline.core.depthdownload import (
@@ -48,14 +52,16 @@ from logline.core.depthdownload import (
     grid_size,
     url,
 )
-from logline.core.geotiff import GeoTiffError, image_info, read_geotiff, read_image
+from logline.core.depthstore import build, ensure
+from logline.core.geotiff import FileBytes, GeoTiffError, GridReader, image_info, read_image
 from logline.core.runtime import Runtime
 from logline.storage.settings import JsonDocument
 
 router = APIRouter()
 log = logging.getLogger(__name__)
 
-MAX_TIFF_BYTES = 200 * 1024 * 1024
+MAX_TIFF_BYTES = 4 * 1024**3  # depth grids: classic TIFF's own limit (read a piece at a time)
+MAX_IMAGE_BYTES = 200 * 1024 * 1024  # image overlays: read whole
 MAX_IMAGE_PIXELS = 16_000_000  # image overlays: about 4000 x 4000 on the map
 MAX_CONTOUR_LINES = 300  # levels over the depth range; a tiny interval would make thousands
 _contour_locks: dict[str, asyncio.Lock] = {}
@@ -97,14 +103,23 @@ def is_image(info: dict[str, Any]) -> bool:
 
 
 def _process(
-    data: bytes, kind: ImportKind, values: Literal["elevation", "depth"] | None = None
+    tif: Path,
+    kind: ImportKind,
+    values: Literal["elevation", "depth"] | None,
+    grid_dir: Path,
 ) -> tuple[dict[str, Any], bytes, bytes | None]:
-    """Facts, map PNG and (depth grids) the gzipped 3D mesh."""
-    if kind == "image" or (kind == "auto" and is_image(image_info(data))):
-        facts, image = prepare_image(read_image(data, MAX_IMAGE_PIXELS))
-        return facts, image, None
-    grid = read_geotiff(data)
-    facts, image, mesh = prepare(grid, values)
+    """Facts, map PNG and (depth grids) the gzipped 3D mesh of the GeoTIFF ``tif``. A
+    depth grid is written to ``grid_dir`` first (core/depthstore.py), reading the file a
+    piece at a time."""
+    with open(tif, "rb") as f:
+        data = FileBytes(f)
+        if kind == "image" or (kind == "auto" and is_image(image_info(data))):
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("an image overlay can be at most 200 MB")
+            facts, image = prepare_image(read_image(data[:], MAX_IMAGE_PIXELS))
+            return facts, image, None
+        store = build(GridReader(data), grid_dir)
+    facts, image, mesh = prepare_stored(store, values)
     return facts, image, gzip.compress(json.dumps(mesh, separators=(",", ":")).encode(), 6)
 
 
@@ -168,8 +183,9 @@ def _merge_key(layers: list[BathyLayer], interval: float) -> str:
 
 def _build_merged(folder: Path, layers: list[BathyLayer], interval: float) -> dict[str, Any]:
     parts = []
-    for x in layers:
-        grid = read_geotiff((folder / f"{x.id}.tif").read_bytes())
+    for x in layers:  # each at a level small enough to hold (the result has at most as many)
+        store = ensure(folder, x.id)
+        grid = store.to_grid(store.level_for(max_cells=MAX_MERGED_CELLS))
         parts.append(Part(grid, depths(grid, x.values)[0]))
     grid = merge(parts)
     del parts
@@ -192,7 +208,7 @@ async def _run_merge(rt: Runtime, layers: list[BathyLayer], interval: float, key
     _, folder = _store(rt)
     try:
         facts = await asyncio.to_thread(_build_merged, folder, layers, interval)
-    except (OSError, GeoTiffError, ValueError) as e:
+    except (OSError, ValueError) as e:  # GeoTiffError is a ValueError
         log.warning("bathymetry: cannot merge the depth grids: %s", e)
         _merge.update(error=str(e), key=key)
         return
@@ -267,28 +283,62 @@ async def import_bathy(
     kind: ImportKind = "auto",
 ) -> BathyLayer:
     """Body: the GeoTIFF file itself (``Content-Type: image/tiff``). ``kind`` auto: colour
-    bands, a palette or 8-bit grey make an image overlay, anything else a depth grid."""
-    data = await request.body()
-    if len(data) > MAX_TIFF_BYTES:
-        raise HTTPException(413, "file too large (max 200 MB)")
+    bands, a palette or 8-bit grey make an image overlay, anything else a depth grid.
+    The file goes to disk as it arrives, never whole into memory."""
+    _, folder = _store(rt)
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f".upload-{uuid.uuid4().hex}.tif"
     try:
-        return await _save_layer(rt, author, data, name, file, kind)
+        size = 0
+        f = await asyncio.to_thread(open, tmp, "wb")
+        try:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_TIFF_BYTES:
+                    raise HTTPException(413, "file too large (max 4 GB)")
+                await asyncio.to_thread(f.write, chunk)
+        finally:
+            f.close()
+        return await _save_layer(rt, author, tmp, name, file, kind)
     except (GeoTiffError, ValueError) as e:
         raise HTTPException(422, f"{file or 'file'}: {e}") from None
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 async def _save_layer(
     rt: Runtime,
     author: str,
-    data: bytes,
+    tif: Path,
     name: str,
     file: str,
     kind: ImportKind,
     values: Literal["elevation", "depth"] | None = None,
+    keep_original: bool = True,
 ) -> BathyLayer:
-    """A new layer from a GeoTIFF: map image, 3D mesh, entry in bathy.json. Raises
-    GeoTiffError / ValueError for a file it cannot read."""
-    facts, image, mesh = await asyncio.to_thread(_process, data, kind, values)
+    """A new layer from the GeoTIFF ``tif`` (a file in the bathy folder, moved to
+    ``<id>.tif`` when ``keep_original``): the stored grid, map image, 3D mesh, entry in
+    bathy.json. Raises GeoTiffError / ValueError for a file it cannot read."""
+    _, folder = _store(rt)
+    building = folder / f".import-{uuid.uuid4().hex}"
+    try:
+        return await _add_layer(rt, author, tif, name, file, kind, values, keep_original, building)
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
+
+
+async def _add_layer(
+    rt: Runtime,
+    author: str,
+    tif: Path,
+    name: str,
+    file: str,
+    kind: ImportKind,
+    values: Literal["elevation", "depth"] | None,
+    keep_original: bool,
+    building: Path,
+) -> BathyLayer:
+    facts, image, mesh = await asyncio.to_thread(_process, tif, kind, values, building)
     layers = _layers(rt)
     taken = {x.id for x in layers}
     base = _slug(name)
@@ -297,16 +347,35 @@ async def _save_layer(
         layer_id, n = f"{base}-{n}", n + 1
     layer = BathyLayer(id=layer_id, name=name, file=file, imported=isoformat(utc_now()), **facts)
     doc, folder = _store(rt)
+    keep = keep_original or mesh is None  # image overlays keep theirs (read again later)
+    await asyncio.to_thread(_place, folder, layer_id, building, tif if keep else None, image, mesh)
+    doc.save([*layers, layer], author)
+    rt.bus.publish(TOPIC_SETTINGS, {"doc": "bathy"})
+    return layer
+
+
+def _place(
+    folder: Path,
+    layer_id: str,
+    building: Path,
+    tif: Path | None,
+    image: bytes,
+    mesh: bytes | None,
+) -> None:
+    """A new layer's files under its id: the stored grid (depth grids), the original
+    file (``tif``, if kept), map image and mesh."""
     folder.mkdir(parents=True, exist_ok=True)
-    for suffix, content in ((".tif", data), (".png", image), (".mesh.json.gz", mesh)):
+    if building.exists():
+        shutil.rmtree(folder / layer_id, ignore_errors=True)
+        building.replace(folder / layer_id)
+    if tif is not None:
+        tif.replace(folder / f"{layer_id}.tif")
+    for suffix, content in ((".png", image), (".mesh.json.gz", mesh)):
         if content is None:
             continue
         tmp = folder / f"{layer_id}{suffix}.tmp"
         tmp.write_bytes(content)
         tmp.replace(folder / f"{layer_id}{suffix}")
-    doc.save([*layers, layer], author)
-    rt.bus.publish(TOPIC_SETTINGS, {"doc": "bathy"})
-    return layer
 
 
 @router.put("/api/bathy/{layer_id}")
@@ -347,6 +416,7 @@ async def delete_bathy(rt: RuntimeDep, author: AuthorDep, layer_id: str) -> Resp
         tif.replace(folder / f"{layer_id}.deleted-{stamp}.tif")
     for suffix in (".png", ".mesh.json.gz", ".contours.json.gz"):
         (folder / f"{layer_id}{suffix}").unlink(missing_ok=True)
+    shutil.rmtree(folder / layer_id, ignore_errors=True)  # the stored grid
     rt.bus.publish(TOPIC_SETTINGS, {"doc": "bathy"})
     return Response(status_code=204)
 
@@ -375,10 +445,14 @@ async def _reread(rt: Runtime, layer_id: str) -> None:
     if not _bogus_range(layer):  # done while waiting for the lock
         return
     doc, folder = _store(rt)
+
+    def again() -> tuple[dict[str, Any], bytes, bytes]:
+        facts, image, seafloor = prepare_stored(ensure(folder, layer_id), layer.values)
+        return facts, image, gzip.compress(json.dumps(seafloor, separators=(",", ":")).encode(), 6)
+
     try:
-        data = await asyncio.to_thread((folder / f"{layer_id}.tif").read_bytes)
-        facts, image, mesh = await asyncio.to_thread(_process, data, "depth", layer.values)
-    except (OSError, GeoTiffError, ValueError) as e:
+        facts, image, mesh = await asyncio.to_thread(again)
+    except (OSError, ValueError) as e:
         log.warning("bathymetry %s: cannot read the original file again: %s", layer_id, e)
         return
     for suffix, content in ((".png", image), (".mesh.json.gz", mesh)):
@@ -401,14 +475,9 @@ async def _restyle(rt: Runtime, layer_id: str) -> None:
     doc, folder = _store(rt)
     lo, hi = water_range(*(layer.color_range or [layer.depth_min, layer.depth_max]))
 
-    def build() -> bytes:
-        grid = read_geotiff((folder / f"{layer_id}.tif").read_bytes())
-        d, _ = depths(grid, layer.values)
-        return map_image(grid, d)[0]
-
     try:
-        image = await asyncio.to_thread(build)
-    except (OSError, GeoTiffError, ValueError) as e:
+        image = await asyncio.to_thread(stored_map_image, ensure(folder, layer_id), layer.values)
+    except (OSError, ValueError) as e:
         log.warning("bathymetry %s: cannot redraw the map image: %s", layer_id, e)
         return
     tmp = folder / f"{layer_id}.png.tmp"
@@ -445,9 +514,10 @@ def contour_interval(layer: BathyLayer) -> float:
 
 
 def _build_contours(
-    tif: Path, interval: float, values: Literal["elevation", "depth"] | None
+    folder: Path, layer_id: str, interval: float, values: Literal["elevation", "depth"] | None
 ) -> bytes:
-    grid = read_geotiff(tif.read_bytes())
+    store = ensure(folder, layer_id)  # contours() block-means to MAX_CONTOUR_SIDE anyway
+    grid = store.to_grid(store.level_for(max_side=2 * MAX_CONTOUR_SIDE))
     d, _ = depths(grid, values)  # as imported: guessing again can flip land and sea
     fc = contours(grid, d, interval)
     return gzip.compress(json.dumps(fc, separators=(",", ":")).encode(), 6)
@@ -465,16 +535,18 @@ async def bathy_contours(rt: RuntimeDep, layer_id: str) -> Response:
             await _reread(rt, layer_id)
         layer = _layer(rt, layer_id)
     _, folder = _store(rt)
-    path, tif = folder / f"{layer_id}.contours.json.gz", folder / f"{layer_id}.tif"
+    path = folder / f"{layer_id}.contours.json.gz"
     interval = contour_interval(layer)
     async with _contour_locks.setdefault(layer_id, asyncio.Lock()):
         body = path.read_bytes() if path.exists() else b""
         old = json.loads(gzip.decompress(body)) if body else {}
         if (old.get("interval"), old.get("version")) != (interval, CONTOURS_VERSION):
-            if not tif.exists():
-                raise HTTPException(404, "original file missing — import it again")
             try:
-                body = await asyncio.to_thread(_build_contours, tif, interval, layer.values)
+                body = await asyncio.to_thread(
+                    _build_contours, folder, layer_id, interval, layer.values
+                )
+            except FileNotFoundError:
+                raise HTTPException(404, "original file missing — import it again") from None
             except (GeoTiffError, ValueError) as e:
                 raise HTTPException(422, f"contours: {e}") from None
             tmp = path.with_name(path.name + ".tmp")
@@ -552,32 +624,45 @@ async def cancel_download(job_id: str) -> Response:
     return Response(status_code=204)
 
 
+def _head(path: Path, n: int) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(n)
+
+
 async def _download(rt: Runtime, author: str, job: dict[str, Any], address: str) -> None:
+    _, folder = _store(rt)
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f".download-{uuid.uuid4().hex}.tif"
     try:
-        chunks: list[bytes] = []
         timeout = httpx.Timeout(30.0, read=180.0)  # a service may think for minutes
-        async with (
-            httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client,
-            client.stream("GET", address) as r,
-        ):
-            if r.headers.get("content-length", "").isdigit():
-                job["expected"] = int(r.headers["content-length"])
-            async for chunk in r.aiter_bytes():
-                chunks.append(chunk)
-                job["received"] += len(chunk)
-                if job["received"] > MAX_TIFF_BYTES:
-                    raise ValueError("the service sent more than 200 MB")
-            status = r.status_code
-        data = b"".join(chunks)
+        f = await asyncio.to_thread(open, tmp, "wb")  # to disk as it arrives, not memory
+        try:
+            async with (
+                httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client,
+                client.stream("GET", address) as r,
+            ):
+                if r.headers.get("content-length", "").isdigit():
+                    job["expected"] = int(r.headers["content-length"])
+                async for chunk in r.aiter_bytes():
+                    await asyncio.to_thread(f.write, chunk)
+                    job["received"] += len(chunk)
+                    if job["received"] > MAX_TIFF_BYTES:
+                        raise ValueError("the service sent more than 4 GB")
+                status = r.status_code
+        finally:
+            f.close()
+        data = await asyncio.to_thread(_head, tmp, 400)
         if status != 200 or data[:4] not in (b"II*\x00", b"MM\x00*"):
-            text = data[:400].decode("utf-8", "replace")
+            text = data.decode("utf-8", "replace")
             text = re.sub(r"<[^>]+>", " ", text)  # XML / HTML error pages
             reason = " ".join(text.split())[:200] or "no file"
             raise ValueError(f"the service answered {status}: {reason}")
         job["state"] = "importing"
         file = f"download:{job['source']}"
         # all sources send elevation; a mostly-land area would be guessed as depths
-        layer = await _save_layer(rt, author, data, job["name"], file, "depth", "elevation")
+        layer = await _save_layer(
+            rt, author, tmp, job["name"], file, "depth", "elevation", keep_original=False
+        )
         job.update(state="done", layer=layer.id)
     except asyncio.CancelledError:
         job.update(state="cancelled")
@@ -589,3 +674,4 @@ async def _download(rt: Runtime, author: str, job: dict[str, Any], address: str)
         job.update(state="failed", error=str(e))
     finally:
         _tasks.pop(job["id"], None)
+        tmp.unlink(missing_ok=True)
