@@ -120,6 +120,7 @@ def make_tiff(
     epsg: int = 32610,
     origin: tuple[float, float] = (189313.65, 1562583.55),
     cell: float = 4.0,
+    cell_y: float | None = None,  # rows, when not ``cell`` (degrees: cells not square)
     nodata: str | None = "-99999",
     samples: int = 1,
     photometric: int = 1,
@@ -177,7 +178,7 @@ def make_tiff(
         (284, 3, [2 if planar else 1]),
         (317, 3, [predictor]),
         (339, 3, [fmt]),
-        (33550, 12, [cell, cell, 0.0]),
+        (33550, 12, [cell, cell_y or cell, 0.0]),
         (33922, 12, [0.0, 0.0, 0.0, origin[0], origin[1], 0.0]),
         (34735, 3, keys),
     ]

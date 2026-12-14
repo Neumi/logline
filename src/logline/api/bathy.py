@@ -47,12 +47,16 @@ from logline.core.clock import isoformat, utc_now
 from logline.core.depthdownload import (
     SOURCES,
     DownloadRequest,
+    Mosaic,
+    Piece,
     check,
     default_name,
     grid_size,
+    lattice,
+    pieces,
     url,
 )
-from logline.core.depthstore import build, ensure
+from logline.core.depthstore import StoredGrid, build, ensure
 from logline.core.depthtiles import MAX_ZOOM, TILE_VERSION, TileGrid, max_zoom, render
 from logline.core.geotiff import FileBytes, GeoTiffError, GridReader, image_info, read_image
 from logline.core.runtime import Runtime
@@ -119,8 +123,15 @@ def _process(
                 raise ValueError("an image overlay can be at most 200 MB")
             facts, image = prepare_image(read_image(data[:], MAX_IMAGE_PIXELS))
             return facts, image, None
-        store = build(GridReader(data), grid_dir)
-    facts, image, mesh = prepare_stored(store, values)
+        build(GridReader(data), grid_dir)
+    return _describe(grid_dir, values)
+
+
+def _describe(
+    grid_dir: Path, values: Literal["elevation", "depth"] | None
+) -> tuple[dict[str, Any], bytes, bytes]:
+    """Facts, map PNG and gzipped 3D mesh of a stored grid."""
+    facts, image, mesh = prepare_stored(StoredGrid(grid_dir), values)
     return facts, image, gzip.compress(json.dumps(mesh, separators=(",", ":")).encode(), 6)
 
 
@@ -388,18 +399,20 @@ async def import_bathy(
 async def _save_layer(
     rt: Runtime,
     author: str,
-    tif: Path,
+    tif: Path | None,
     name: str,
     file: str,
     kind: ImportKind,
     values: Literal["elevation", "depth"] | None = None,
     keep_original: bool = True,
+    built: Path | None = None,
 ) -> BathyLayer:
     """A new layer from the GeoTIFF ``tif`` (a file in the bathy folder, moved to
     ``<id>.tif`` when ``keep_original``): the stored grid, map image, 3D mesh, entry in
-    bathy.json. Raises GeoTiffError / ValueError for a file it cannot read."""
+    bathy.json. Or, ``tif`` None, from the stored grid ``built`` (a depth grid put
+    together from pieces). Raises GeoTiffError / ValueError for a file it cannot read."""
     _, folder = _store(rt)
-    building = folder / f".import-{uuid.uuid4().hex}"
+    building = built or folder / f".import-{uuid.uuid4().hex}"
     try:
         return await _add_layer(rt, author, tif, name, file, kind, values, keep_original, building)
     finally:
@@ -409,7 +422,7 @@ async def _save_layer(
 async def _add_layer(
     rt: Runtime,
     author: str,
-    tif: Path,
+    tif: Path | None,
     name: str,
     file: str,
     kind: ImportKind,
@@ -417,7 +430,11 @@ async def _add_layer(
     keep_original: bool,
     building: Path,
 ) -> BathyLayer:
-    facts, image, mesh = await asyncio.to_thread(_process, tif, kind, values, building)
+    mesh: bytes | None
+    if tif is None:
+        facts, image, mesh = await asyncio.to_thread(_describe, building, values)
+    else:
+        facts, image, mesh = await asyncio.to_thread(_process, tif, kind, values, building)
     layers = _layers(rt)
     taken = {x.id for x in layers}
     base = _slug(name)
@@ -427,7 +444,8 @@ async def _add_layer(
     layer = BathyLayer(id=layer_id, name=name, file=file, imported=isoformat(utc_now()), **facts)
     doc, folder = _store(rt)
     keep = keep_original or mesh is None  # image overlays keep theirs (read again later)
-    await asyncio.to_thread(_place, folder, layer_id, building, tif if keep else None, image, mesh)
+    original = tif if keep and tif is not None else None
+    await asyncio.to_thread(_place, folder, layer_id, building, original, image, mesh)
     doc.save([*layers, layer], author)
     rt.bus.publish(TOPIC_SETTINGS, {"doc": "bathy"})
     return layer
@@ -648,9 +666,13 @@ KEEP_JOBS = 20  # finished ones listed, newest first
 
 @router.get("/api/bathy/download/sources")
 async def download_sources() -> dict[str, Any]:
-    from logline.core.depthdownload import MAX_CELLS
+    from logline.core.depthdownload import MAX_CELLS, PIECE_CELLS
 
-    return {"sources": [s.to_dict() for s in SOURCES.values()], "max_cells": MAX_CELLS}
+    return {
+        "sources": [s.to_dict() for s in SOURCES.values()],
+        "max_cells": MAX_CELLS,
+        "piece_cells": PIECE_CELLS,
+    }
 
 
 @router.get("/api/bathy/downloads")
@@ -667,6 +689,9 @@ async def start_download(
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
     cols, rows = grid_size(body)
+    parts = pieces(body)
+    if not parts:
+        raise HTTPException(422, f"{SOURCES[body.source].name} has no data there")
     job_id = str(next(_job_ids))
     job: dict[str, Any] = {
         "id": job_id,
@@ -677,6 +702,8 @@ async def start_download(
         "state": "downloading",
         "received": 0,
         "expected": cols * rows * 4,  # float32; replaced by the server's length when given
+        "pieces": len(parts),  # requests to the service (large areas: several)
+        "piece": 0,  # the one being fetched (1-based)
         "error": "",
         "layer": "",
         "started": isoformat(utc_now()),
@@ -686,7 +713,7 @@ async def start_download(
     for old in sorted(_jobs, key=int)[:-KEEP_JOBS]:
         if _jobs[old]["state"] not in ("downloading", "importing"):
             del _jobs[old]
-    _tasks[job_id] = asyncio.create_task(_download(rt, author, job, url(body)))
+    _tasks[job_id] = asyncio.create_task(_download(rt, author, job, body, parts))
     return job
 
 
@@ -708,40 +735,74 @@ def _head(path: Path, n: int) -> bytes:
         return f.read(n)
 
 
-async def _download(rt: Runtime, author: str, job: dict[str, Any], address: str) -> None:
+async def _fetch(address: str, tmp: Path, job: dict[str, Any], whole: bool) -> None:
+    """One GeoTIFF from a service into ``tmp``, to disk as it arrives. ``whole``: the
+    only piece (its length replaces the job's estimate)."""
+    timeout = httpx.Timeout(30.0, read=180.0)  # a service may think for minutes
+    f = await asyncio.to_thread(open, tmp, "wb")
+    try:
+        async with (
+            httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client,
+            client.stream("GET", address) as r,
+        ):
+            if whole and r.headers.get("content-length", "").isdigit():
+                job["expected"] = int(r.headers["content-length"])
+            got = 0
+            async for chunk in r.aiter_bytes():
+                await asyncio.to_thread(f.write, chunk)
+                got += len(chunk)
+                job["received"] += len(chunk)
+                if got > MAX_TIFF_BYTES:
+                    raise ValueError("the service sent more than 4 GB")
+            status = r.status_code
+    finally:
+        f.close()
+    data = await asyncio.to_thread(_head, tmp, 400)
+    if status != 200 or data[:4] not in (b"II*\x00", b"MM\x00*"):
+        text = data.decode("utf-8", "replace")
+        text = re.sub(r"<[^>]+>", " ", text)  # XML / HTML error pages
+        reason = " ".join(text.split())[:200] or "no file"
+        raise ValueError(f"the service answered {status}: {reason}")
+
+
+def _new_mosaic(folder: Path, body: DownloadRequest) -> Mosaic:
+    return Mosaic(folder / f".mosaic-{uuid.uuid4().hex}.f32", lattice(body))
+
+
+async def _download(
+    rt: Runtime, author: str, job: dict[str, Any], body: DownloadRequest, parts: list[Piece]
+) -> None:
+    """Fetches the pieces one after the other (kind to the services); one piece is
+    imported as it is, several are put together on one grid first (Mosaic)."""
     _, folder = _store(rt)
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f".download-{uuid.uuid4().hex}.tif"
+    mosaic: Mosaic | None = None
+    building = folder / f".import-{uuid.uuid4().hex}"
+    file = f"download:{job['source']}"
     try:
-        timeout = httpx.Timeout(30.0, read=180.0)  # a service may think for minutes
-        f = await asyncio.to_thread(open, tmp, "wb")  # to disk as it arrives, not memory
-        try:
-            async with (
-                httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client,
-                client.stream("GET", address) as r,
-            ):
-                if r.headers.get("content-length", "").isdigit():
-                    job["expected"] = int(r.headers["content-length"])
-                async for chunk in r.aiter_bytes():
-                    await asyncio.to_thread(f.write, chunk)
-                    job["received"] += len(chunk)
-                    if job["received"] > MAX_TIFF_BYTES:
-                        raise ValueError("the service sent more than 4 GB")
-                status = r.status_code
-        finally:
-            f.close()
-        data = await asyncio.to_thread(_head, tmp, 400)
-        if status != 200 or data[:4] not in (b"II*\x00", b"MM\x00*"):
-            text = data.decode("utf-8", "replace")
-            text = re.sub(r"<[^>]+>", " ", text)  # XML / HTML error pages
-            reason = " ".join(text.split())[:200] or "no file"
-            raise ValueError(f"the service answered {status}: {reason}")
-        job["state"] = "importing"
-        file = f"download:{job['source']}"
-        # all sources send elevation; a mostly-land area would be guessed as depths
-        layer = await _save_layer(
-            rt, author, tmp, job["name"], file, "depth", "elevation", keep_original=False
-        )
+        if len(parts) == 1:
+            job["piece"] = 1
+            await _fetch(url(parts[0].request), tmp, job, whole=True)
+            job["state"] = "importing"
+            # all sources send elevation; a mostly-land area would be guessed as depths
+            layer = await _save_layer(
+                rt, author, tmp, job["name"], file, "depth", "elevation", keep_original=False
+            )
+        else:
+            mosaic = await asyncio.to_thread(_new_mosaic, folder, body)
+            filled = 0
+            for i, part in enumerate(parts, 1):
+                job["piece"] = i
+                await _fetch(url(part.request), tmp, job, whole=False)
+                filled += await asyncio.to_thread(mosaic.paste, tmp, part.window)
+            if not filled:
+                raise ValueError("the service sent no depths for this area")
+            job["state"] = "importing"
+            await asyncio.to_thread(build, mosaic, building, None, mosaic.path)
+            layer = await _save_layer(
+                rt, author, None, job["name"], file, "depth", "elevation", built=building
+            )
         job.update(state="done", layer=layer.id)
     except asyncio.CancelledError:
         job.update(state="cancelled")
@@ -754,3 +815,6 @@ async def _download(rt: Runtime, author: str, job: dict[str, Any], address: str)
     finally:
         _tasks.pop(job["id"], None)
         tmp.unlink(missing_ok=True)
+        if mosaic is not None:
+            mosaic.path.unlink(missing_ok=True)
+        shutil.rmtree(building, ignore_errors=True)

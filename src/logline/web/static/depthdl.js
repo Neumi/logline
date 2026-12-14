@@ -9,7 +9,7 @@ const EMODNET_STEP = 1 / 960; // degrees: its cells are square in degrees, not m
 const POLL_MS = 1500;
 
 export function initDepthDownload({ imported, changed }) {
-  const st = { sources: [], maxCells: 16_000_000, layers: [], jobs: [], timer: null, drawing: false, start: null };
+  const st = { sources: [], maxCells: 256_000_000, pieceCells: 16_000_000, layers: [], jobs: [], timer: null, drawing: false, start: null };
   const fields = { n: $("dl-n"), s: $("dl-s"), w: $("dl-w"), e: $("dl-e") };
 
   // ---------- map: land of the built-in world map, the area, coverage, imported grids ----------
@@ -86,7 +86,9 @@ export function initDepthDownload({ imported, changed }) {
   }
 
   /** Map, estimate and button for the current inputs. `fit`: zoom to a new area; the
-   *  finest cell size that fits is chosen unless the cell size was just picked by hand. */
+   *  finest cell size that fits in one piece (one request to the service, a quick
+   *  download) is chosen unless the cell size was just picked by hand: finer ones, up to
+   *  maxCells, take several pieces. */
   function update(fit, keepCell = false) {
     const b = box(), src = source();
     changed?.(b);
@@ -101,7 +103,7 @@ export function initDepthDownload({ imported, changed }) {
     area.setBounds([[b.s, b.w], [b.n, b.e]]).addTo(map);
     if (fit) map.fitBounds(area.getBounds(), { padding: [30, 30], maxZoom: 9 });
     if (!keepCell) {
-      const fits = [...$("dl-cell").options].find((o) => { const [c, r] = size(b, Number(o.value)); return c * r <= st.maxCells; });
+      const fits = [...$("dl-cell").options].find((o) => { const [c, r] = size(b, Number(o.value)); return c * r <= st.pieceCells; });
       if (fits) $("dl-cell").value = fits.value;
     }
     const [cols, rows] = size(b, Number($("dl-cell").value));
@@ -112,8 +114,15 @@ export function initDepthDownload({ imported, changed }) {
     if (cov && (b.n <= cov[0][0] || b.s >= cov[1][0] || b.e <= cov[0][1] || b.w >= cov[1][1])) {
       problems.push(`${src.name} has no data there (${src.region} only, dashed box)`);
     }
+    // several requests beyond pieceCells (as core/depthdownload.py pieces(), about)
+    const side = Math.floor(Math.sqrt(st.pieceCells)) - 20;
+    const n = cols * rows > st.pieceCells ? Math.ceil(cols / side) * Math.ceil(rows / side) : 1;
     out.replaceChildren(`${cols.toLocaleString("en")} × ${rows.toLocaleString("en")} cells · about ${mb < 10 ? fmt(mb, 1) : Math.round(mb)} MB`,
+      n > 1 ? ` in ${n} pieces` : "",
       src.id === "gmrt" ? " (GMRT may round the size)" : "",
+      cols * rows > 50e6 && cols * rows <= st.maxCells
+        ? h("div", { class: "muted" }, `Large: the download and the import take a while (minutes), and the grid needs about ${Math.round(mb * 1.34)} MB on disk.`)
+        : "",
       ...problems.map((p) => h("div", { class: "dl-bad" }, p)));
     $("dl-start").disabled = problems.length > 0;
   }
@@ -154,7 +163,7 @@ export function initDepthDownload({ imported, changed }) {
     $("dl-jobs").replaceChildren(...st.jobs.map((j) => {
       const active = ACTIVE.has(j.state);
       const status = {
-        downloading: `downloading ${mb(j.received)} of ~${mb(j.expected)}`,
+        downloading: `downloading ${(j.pieces || 1) > 1 ? `piece ${j.piece} of ${j.pieces}, ` : ""}${mb(j.received)} of ~${mb(j.expected)}`,
         importing: "importing…",
         done: "imported (in the list above)",
         failed: `failed: ${j.error}`,
@@ -174,6 +183,7 @@ export function initDepthDownload({ imported, changed }) {
   api("/api/bathy/download/sources").then(async (r) => {
     st.sources = r.sources;
     st.maxCells = r.max_cells;
+    st.pieceCells = r.piece_cells || r.max_cells;
     $("dl-source").replaceChildren(...r.sources.map((s) => h("option", { value: s.id }, `${s.name} — ${s.region}`)));
     fillCells();
     renderJobs(); // with the sources' names
