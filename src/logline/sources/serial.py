@@ -8,10 +8,14 @@ from typing import Any
 from pydantic import Field
 
 from logline.sources.base import MAX_LINE, Source, SourceOptions, emit_lines
+from logline.sources.serialports import SERIAL_PORT_CHOICES
 
 
 class SerialOptions(SourceOptions):
-    port: str
+    port: str = Field(
+        description="e.g. /dev/ttyUSB0 (Linux), /dev/cu.usbserial-… (macOS), COM3 (Windows)",
+        json_schema_extra=SERIAL_PORT_CHOICES,
+    )
     baudrate: int = Field(default=4800, gt=0)
 
 

@@ -4,6 +4,7 @@ Config errors (unknown kind, bad options …) become 422 with a readable message
 unknown sources 404, changes in replay mode 409 — see the handlers in ``app.py``.
 """
 
+import asyncio
 import inspect
 from typing import Annotated, Any
 
@@ -11,6 +12,7 @@ from fastapi import APIRouter, Query, Response
 
 from logline.api.deps import AuthorDep, RuntimeDep
 from logline.config import SourceConfig, dump_sources_toml
+from logline.sources.serialports import list_serial_ports
 
 router = APIRouter(prefix="/api")
 
@@ -40,6 +42,12 @@ async def plugins(rt: RuntimeDep) -> dict[str, Any]:
         "parsers": {k: _describe(c) for k, c in sorted(rt.registry.parsers.items())},
         "source_config_schema": SourceConfig.model_json_schema(),
     }
+
+
+@router.get("/serial-ports")
+async def serial_ports() -> list[dict[str, Any]]:
+    """The serial ports of this computer, for the port pickers (empty without pyserial)."""
+    return await asyncio.to_thread(list_serial_ports)
 
 
 @router.get("/sources")

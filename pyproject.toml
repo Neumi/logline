@@ -94,5 +94,5 @@ plugins = ["pydantic.mypy"]
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["serial_asyncio"]
+module = ["serial_asyncio", "serial", "serial.*"]
 ignore_missing_imports = true

@@ -15,13 +15,17 @@ from pydantic import Field
 
 from logline.core import openecho as oe
 from logline.sources.base import Source, SourceOptions
+from logline.sources.serialports import SERIAL_PORT_CHOICES
 
 BOOT_S = 2.0  # opening the port resets the Arduino: its boot loader waits this long
 READ_SIZE = 65536
 
 
 class OpenEchoOptions(SourceOptions):
-    port: str = Field(description="e.g. /dev/ttyUSB0 or /dev/ttyACM0 (Linux), COM3 (Windows)")
+    port: str = Field(
+        description="e.g. /dev/ttyUSB0 or /dev/ttyACM0 (Linux), COM3 (Windows)",
+        json_schema_extra=SERIAL_PORT_CHOICES,
+    )
     baudrate: Literal[1000000, 2000000] = Field(
         default=1000000, description="UART_BAUD in the firmware (settings.h)"
     )

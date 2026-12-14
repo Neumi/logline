@@ -8,11 +8,14 @@ import { h } from "/static/common.js";
 const MAX_SHOWN = 300;
 
 /**
- * combo({ value, options, placeholder, attrs }) → { el, input }
- *   options: array of strings, or a function returning one (read each time it opens)
+ * combo({ value, options, placeholder, empty, attrs }) → { el, input, refresh }
+ *   refresh(): show the options again if the list is open (after they changed)
+ *   options: array of strings or {value, label} (label shown, value put in the field),
+ *     or a function returning one (read each time it opens)
+ *   empty: the text when there are no choices at all
  *   attrs: extra attributes for the <input> (class, data-*, oninput, …)
  */
-export function combo({ value = "", options = [], placeholder = "(none)", attrs = {} } = {}) {
+export function combo({ value = "", options = [], placeholder = "(none)", empty = "No channels received yet", attrs = {} } = {}) {
   const input = h("input", { type: "text", value, placeholder, autocomplete: "off", spellcheck: "false", ...attrs });
   const list = h("div", { class: "combo-list", role: "listbox", hidden: true });
   const clear = h("button", { type: "button", class: "combo-clear", title: "Clear", tabindex: -1 }, "×");
@@ -21,22 +24,24 @@ export function combo({ value = "", options = [], placeholder = "(none)", attrs 
   let active = -1;
   let shown = [];
 
-  const all = () => (typeof options === "function" ? options() : options) || [];
+  const all = () => ((typeof options === "function" ? options() : options) || [])
+    .map((o) => (typeof o === "string" ? { value: o, label: o } : { value: o.value, label: o.label ?? o.value }));
 
   function render() {
     const q = filter?.toLowerCase() || "";
-    const matches = q ? all().filter((o) => o.toLowerCase().includes(q)) : all();
+    const matches = q ? all().filter((o) => o.label.toLowerCase().includes(q)) : all();
     shown = matches.slice(0, MAX_SHOWN);
     if (active >= shown.length) active = shown.length - 1;
     list.replaceChildren(
       ...shown.map((o, i) => h("div", {
-        class: "combo-item" + (o === input.value ? " current" : "") + (i === active ? " active" : ""),
+        class: "combo-item" + (o.value === input.value ? " current" : "") + (i === active ? " active" : ""),
         role: "option",
+        title: o.label,
         // mousedown, not click: runs before the input loses focus
-        onmousedown: (e) => { e.preventDefault(); choose(o); },
-      }, o)),
+        onmousedown: (e) => { e.preventDefault(); choose(o.value); },
+      }, o.label)),
       ...(matches.length > shown.length ? [h("div", { class: "combo-more" }, `… ${matches.length - shown.length} more: type to narrow down`)] : []),
-      ...(!matches.length ? [h("div", { class: "combo-more" }, all().length ? "No match" : "No channels received yet")] : []));
+      ...(!matches.length ? [h("div", { class: "combo-more" }, all().length ? "No match" : empty)] : []));
     list.querySelector(".active, .current")?.scrollIntoView({ block: "nearest" });
   }
   function open() {
@@ -72,12 +77,13 @@ export function combo({ value = "", options = [], placeholder = "(none)", attrs 
       render();
     } else if (e.key === "Enter" && !list.hidden && active >= 0) {
       e.preventDefault();
-      choose(shown[active]);
+      choose(shown[active].value);
     } else if (e.key === "Escape" && !list.hidden) {
       e.stopPropagation();
       close();
     }
   });
   clear.addEventListener("mousedown", (e) => { e.preventDefault(); set(""); input.focus(); filter = null; list.hidden = false; render(); });
-  return { el, input }; // × is hidden by CSS while the field is empty (:placeholder-shown)
+  const refresh = () => { if (!list.hidden) render(); };
+  return { el, input, refresh }; // × is hidden by CSS while the field is empty (:placeholder-shown)
 }
