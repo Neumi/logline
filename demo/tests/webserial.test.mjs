@@ -31,7 +31,8 @@ test("the list: the allowed ports, then the step that asks for another", async (
   assert.deepEqual(await listPorts(), []); // no Web Serial (Firefox, Safari)
   fakeSerial([GPS, CH340], async () => GPS);
   const got = await listPorts();
-  assert.deepEqual(got.map((p) => p.device ?? p.action), ["1546:01a7", "1a86:7523", "/api/serial-ports/request"]);
+  // the action is a name: the frontend makes the path, so the demo's base path is put in front
+  assert.deepEqual(got.map((p) => p.device ?? p.action), ["1546:01a7", "1a86:7523", "request"]);
   assert.match(got[2].label, /Allow another port/);
 });
 

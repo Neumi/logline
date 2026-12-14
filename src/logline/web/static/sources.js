@@ -18,11 +18,12 @@ function scanSerialPorts() {
 
 /** Each port as a choice: its stable /dev/serial/by-id name first (Linux), then the device.
  * An entry {action, label} is a step that finds a port (the demo: the browser asks for
- * one): POST to it, and the port it answers with ({device}) goes in the field. */
+ * one): POST /api/serial-ports/<action>, and the port it answers with ({device}) goes
+ * in the field. */
 function serialChoices() {
   return serialPorts.flatMap((p) => {
     if (p.action) {
-      return [{ label: p.label, run: () => api(p.action, { method: "POST" })
+      return [{ label: p.label, run: () => api(`/api/serial-ports/${encodeURIComponent(p.action)}`, { method: "POST" })
         .then((r) => scanSerialPorts().then(() => r.device))
         .catch((e) => { toast(e.message, "bad"); return null; }) }];
     }

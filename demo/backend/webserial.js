@@ -41,11 +41,14 @@ export function describePort(port) {
 }
 
 /** GET /api/serial-ports in the demo: the ports this browser may use, and an entry that
- * asks for another one (picking it is a click, which the browser's chooser needs). */
+ * asks for another one (picking it is a click, which the browser's chooser needs): its
+ * action "request" is POST /api/serial-ports/request. Only the name, not the path: the
+ * build puts the demo's base path in front of the paths in the frontend's code, not of
+ * paths in API answers. */
 export async function listPorts() {
   if (!supported()) return [];
   const ports = (await navigator.serial.getPorts()).map(describePort);
-  return [...ports, { action: "/api/serial-ports/request", label: "Allow another port… (the browser asks)" }];
+  return [...ports, { action: "request", label: "Allow another port… (the browser asks)" }];
 }
 
 export const WEBSERIAL_KIND = {
