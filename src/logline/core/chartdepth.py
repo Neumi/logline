@@ -1,9 +1,12 @@
 """Chart depth at a position, from the bathymetry depth grids (Settings → Map & charts).
 
-The depth under the cursor on the plotter. Grids are read in a background thread (a large
-GeoTIFF takes seconds) and kept thinned to at most MAX_CELLS; they are read again when the
-layer list (``bathy.json``) changes. Where several grids cover a position, uploaded grids win over
-downloaded ones (Settings → Map & charts, as on the map), then the finest one.
+The depth under the cursor on the plotter, from every cell of the grids: each lookup
+reads the four cells around the position from the stored grid on disk
+(core/depthstore.py), so nothing large is held in memory. The list of grids is read again
+in a background thread when the layer list (``bathy.json``) changes (older layers get their
+stored grid built from the GeoTIFF then, which takes seconds). Where several grids cover a
+position, uploaded grids win over downloaded ones (Settings → Map & charts, as on the map),
+then the finest one.
 """
 
 import logging
@@ -16,13 +19,13 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from logline.core.bathy import BathyLayer, depths
-from logline.core.geotiff import from_latlon, read_geotiff
+from logline.core.bathy import BathyLayer
+from logline.core.depthstore import StoredGrid, ensure
+from logline.core.geotiff import from_latlon
 from logline.storage.settings import JsonDocument
 
 log = logging.getLogger(__name__)
 
-MAX_CELLS = 4_000_000  # per grid in memory (16 MB as float32)
 CHECK_EVERY_S = 5.0  # how often to look for a changed layer list
 # deeper than any ocean (or far above sea level): a no-data value the file does not declare,
 # e.g. 3.4e38 (the largest float32)
@@ -55,35 +58,51 @@ class _Grid:
         c0, r0 = math.floor(fc), math.floor(fr)
         if c0 < -1 or r0 < -1 or c0 >= self.width or r0 >= self.height:
             return None
-        total = weight = 0.0
-        for c, r, w in (
+        corners = [
             (c0, r0, (1 - (fc - c0)) * (1 - (fr - r0))),
             (c0 + 1, r0, (fc - c0) * (1 - (fr - r0))),
             (c0, r0 + 1, (1 - (fc - c0)) * (fr - r0)),
             (c0 + 1, r0 + 1, (fc - c0) * (fr - r0)),
-        ):
-            if 0 <= c < self.width and 0 <= r < self.height and w > 0:
-                v = self.depth[r * self.width + c]
-                if PLAUSIBLE_M[0] <= v <= PLAUSIBLE_M[1]:  # also False for NaN
-                    total += max(v, 0.0) * w
-                    weight += w
+        ]
+        inside = [
+            (c, r, w)
+            for c, r, w in corners
+            if 0 <= c < self.width and 0 <= r < self.height and w > 0
+        ]
+        total = weight = 0.0
+        for (_, _, w), v in zip(inside, self._depths([(c, r) for c, r, _ in inside]), strict=True):
+            if PLAUSIBLE_M[0] <= v <= PLAUSIBLE_M[1]:  # also False for NaN
+                total += max(v, 0.0) * w
+                weight += w
         # mostly in a gap: no answer; to the cm (land cells give exactly 0, not 1e-12)
         return round(total / weight, 2) if weight > 0.25 else None
 
+    def _depths(self, cells: list[tuple[int, int]]) -> list[float]:
+        return [self.depth[r * self.width + c] for c, r in cells]
 
-def load_grid(tif: Path, name: str, values: str | None, cell_m: float) -> _Grid:
-    grid = read_geotiff(tif.read_bytes())
-    d, _ = depths(grid, values if values in ("elevation", "depth") else None)  # type: ignore[arg-type]
-    step = max(1, math.ceil(math.sqrt(grid.width * grid.height / MAX_CELLS)))
-    if step > 1:  # every step-th cell; the cells get step times larger
-        w, h = math.ceil(grid.width / step), math.ceil(grid.height / step)
-        thin = array("f", (d[r * step * grid.width + c * step] for r in range(h) for c in range(w)))
-        d = thin
-    else:
-        w, h = grid.width, grid.height
-    return _Grid(
-        name, w, h, d, grid.x0, grid.dx * step, grid.y0, grid.dy * step, grid.epsg, cell_m * step
-    )
+
+class _StoredDepth(_Grid):
+    """A grid on disk (core/depthstore.py): every cell, four read per lookup."""
+
+    def __init__(self, name: str, store: StoredGrid, sign: float, cell_m: float) -> None:
+        g = store.header(0)
+        super().__init__(
+            name, g.width, g.height, array("f"), g.x0, g.dx, g.y0, g.dy, g.epsg, cell_m
+        )
+        self.store, self.sign = store, sign
+
+    def _depths(self, cells: list[tuple[int, int]]) -> list[float]:
+        try:
+            return [self.sign * v for v in self.store.cells(0, cells)]
+        except OSError:  # deleted since the list was read
+            return [math.nan] * len(cells)
+
+
+def load_grid(folder: Path, layer_id: str, name: str, values: str | None, cell_m: float) -> _Grid:
+    store = ensure(folder, layer_id)
+    if values not in ("elevation", "depth"):
+        values = store.guess_values()
+    return _StoredDepth(name, store, 1.0 if values == "depth" else -1.0, cell_m)
 
 
 class ChartDepth:
@@ -133,13 +152,12 @@ class ChartDepth:
             for layer in doc.load() if stamp is not None else []:
                 if layer.kind != "depth":
                     continue
-                tif = self.folder / f"{layer.id}.tif"
                 try:
-                    grid = load_grid(tif, layer.name, layer.values, layer.cell_m)
+                    grid = load_grid(self.folder, layer.id, layer.name, layer.values, layer.cell_m)
                     grid.downloaded = layer.file.startswith("download:")
                     grids.append(grid)
                 except Exception as e:  # one bad file must not stop the rest
-                    log.warning("chart depth: cannot read %s: %s", tif.name, e)
+                    log.warning("chart depth: cannot read %s: %s", layer.id, e)
         except Exception as e:
             log.warning("chart depth: cannot read the bathymetry list: %s", e)
         finally:  # also on errors: else it would never look again

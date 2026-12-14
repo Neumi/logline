@@ -16,11 +16,12 @@ import re
 import struct
 import zlib
 from array import array
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from itertools import accumulate, repeat
 from math import isnan
 from operator import and_, eq, getitem, mul, or_, sub
-from typing import Any
+from typing import Any, BinaryIO
 
 # TIFF tags used here
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC, SAMPLES = 256, 257, 258, 259, 262, 277
@@ -90,7 +91,11 @@ def _tags(data: bytes) -> tuple[str, dict[int, Any]]:
         if typ not in _TYPES:
             continue
         size = _SIZES[typ] * n
-        raw = entry[8:12] if size <= 4 else data[struct.unpack(bo + "I", entry[8:12])[0] :][:size]
+        if size <= 4:
+            raw = entry[8:12]
+        else:  # data[at:][:size] would copy the rest of the file (an mmap of a large one)
+            at = struct.unpack(bo + "I", entry[8:12])[0]
+            raw = data[at : at + size]
         if typ == 2:
             tags[tag] = raw[:n].rstrip(b"\0").decode("latin-1")
         elif typ == 5:
@@ -187,77 +192,128 @@ def _unpredict(
     return bytes(raw)
 
 
-def read_geotiff(data: bytes) -> Grid:
-    bo, t = _tags(data)
-    width, height = t[WIDTH][0], t[HEIGHT][0]
-    samples = t.get(SAMPLES, [1])[0]
-    if samples != 1:
-        raise GeoTiffError(
-            f"{samples} bands — this looks like a picture (e.g. RGB), not a depth grid; "
-            "import it as an image overlay, or export the depth band as a single-band GeoTIFF"
-        )
-    bits = t.get(BITS, [8])[0]
-    fmt_code = t.get(SAMPLE_FORMAT, [1])[0]
-    typecode = {
-        (3, 32): "f", (3, 64): "d", (1, 8): "B", (2, 8): "b", (1, 16): "H",
-        (2, 16): "h", (1, 32): "I", (2, 32): "i",
-    }.get((fmt_code, bits))  # fmt: skip
-    if typecode is None:
-        raise GeoTiffError(f"sample format {fmt_code} with {bits} bits is not supported")
-    nbytes = bits // 8
-    compression = t.get(COMPRESSION, [1])[0]
-    predictor = t.get(PREDICTOR, [1])[0]
+class FileBytes:
+    """A file read as bytes, a slice at a time (``data[a:b]``, ``len(data)``): for
+    GridReader on a large file without holding it, or mapping it (an mmap's pages count
+    as the program's memory once read)."""
 
-    raw = bytearray(width * height * nbytes)
-    if TILE_OFFSETS in t:
-        tw, th = t[TILE_W][0], t[TILE_H][0]
-        across = math.ceil(width / tw)
-        for i, (off, n) in enumerate(zip(t[TILE_OFFSETS], t[TILE_BYTES], strict=False)):
-            tile = _unpredict(
-                bytearray(_decode(data[off : off + n], compression)), predictor, tw, th, nbytes, bo
+    def __init__(self, f: BinaryIO) -> None:
+        self.f = f
+        f.seek(0, 2)
+        self.size = f.tell()
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __getitem__(self, key: slice) -> bytes:
+        start, stop, _ = key.indices(self.size)
+        self.f.seek(start)
+        return self.f.read(max(0, stop - start))
+
+
+class GridReader:
+    """A one-band GeoTIFF grid read a block of rows at a time (``blocks()``), so a large
+    file needs little memory: ``data`` may be an mmap of the file. ``grid`` is the
+    header: size, georeference and CRS, with no values."""
+
+    def __init__(self, data: Any) -> None:
+        self.data = data
+        bo, t = _tags(data)
+        width, height = t[WIDTH][0], t[HEIGHT][0]
+        samples = t.get(SAMPLES, [1])[0]
+        if samples != 1:
+            raise GeoTiffError(
+                f"{samples} bands — this looks like a picture (e.g. RGB), not a depth grid; "
+                "import it as an image overlay, or export the depth band as a single-band GeoTIFF"
             )
-            tr, tc = divmod(i, across)
-            for r in range(th):
-                row = tr * th + r
-                if row >= height:
+        bits = t.get(BITS, [8])[0]
+        fmt_code = t.get(SAMPLE_FORMAT, [1])[0]
+        typecode = {
+            (3, 32): "f", (3, 64): "d", (1, 8): "B", (2, 8): "b", (1, 16): "H",
+            (2, 16): "h", (1, 32): "I", (2, 32): "i",
+        }.get((fmt_code, bits))  # fmt: skip
+        if typecode is None:
+            raise GeoTiffError(f"sample format {fmt_code} with {bits} bits is not supported")
+        if TILE_OFFSETS not in t and STRIP_OFFSETS not in t:
+            raise GeoTiffError("no image data (neither strips nor tiles)")
+        self.bo, self.tags, self.typecode, self.nbytes = bo, t, typecode, bits // 8
+        self.compression = t.get(COMPRESSION, [1])[0]
+        self.predictor = t.get(PREDICTOR, [1])[0]
+        nodata = _float(t.get(GDAL_NODATA))
+        if (
+            nodata is not None
+            and typecode == "f"
+            and math.isfinite(nodata)
+            and abs(nodata) < 3.5e38
+        ):
+            # GDAL writes the float64 text of the value; float32 pixels hold it rounded.
+            nodata = struct.unpack("f", struct.pack("f", nodata))[0]
+        self.nodata = nodata
+        x0, dx, y0, dy = _georeference(t)
+        epsg, crs_name = _crs(t)
+        if t.get(GEOKEYS) and _geokey(t, 1025) == 2:  # PixelIsPoint: tiepoint at a cell centre
+            x0 -= dx / 2
+            y0 -= dy / 2
+        meta = {"compression": self.compression, "sample": f"{typecode}{bits}", "nodata": nodata}
+        if GDAL_METADATA in t:
+            meta["gdal"] = dict(
+                re.findall(r'<Item name="([^"]+)"[^>]*>([^<]*)</Item>', t[GDAL_METADATA])
+            )
+        self.grid = Grid(width, height, array("f"), x0, dx, y0, dy, epsg, crs_name, meta)
+
+    def _values(self, raw: bytes | bytearray) -> "array[float]":
+        """Samples → float32 with NaN for no data."""
+        values = array(self.typecode, bytes(raw))
+        if (self.bo == "<") != (struct.pack("=H", 1) == b"\x01\x00"):
+            values.byteswap()
+        nodata = self.nodata
+        return array("f", (math.nan if _empty(v, nodata) else float(v) for v in values))
+
+    def blocks(self) -> Iterator[tuple[int, "array[float]"]]:
+        """(first row, the values of whole rows from there), top to bottom."""
+        t, data, nb = self.tags, self.data, self.nbytes
+        width, height = self.grid.width, self.grid.height
+        if TILE_OFFSETS in t:
+            tw, th = t[TILE_W][0], t[TILE_H][0]
+            across = math.ceil(width / tw)
+            offsets, sizes = t[TILE_OFFSETS], t[TILE_BYTES]
+            for tr in range(math.ceil(height / th)):
+                rows = min(th, height - tr * th)
+                raw = bytearray(width * rows * nb)
+                for tc in range(across):
+                    i = tr * across + tc
+                    off, n = offsets[i], sizes[i]
+                    tile = _unpredict(
+                        bytearray(_decode(data[off : off + n], self.compression)),
+                        self.predictor, tw, th, nb, self.bo,
+                    )  # fmt: skip
+                    cols = min(tw, width - tc * tw)
+                    for r in range(rows):
+                        src = tile[r * tw * nb : (r * tw + cols) * nb]
+                        dst = (r * width + tc * tw) * nb
+                        raw[dst : dst + len(src)] = src
+                yield tr * th, self._values(raw)
+        else:
+            rps = t.get(ROWS_PER_STRIP, [height])[0]
+            for i, (off, n) in enumerate(zip(t[STRIP_OFFSETS], t[STRIP_BYTES], strict=False)):
+                rows = min(rps, height - i * rps)
+                if rows <= 0:
                     break
-                cols = min(tw, width - tc * tw)
-                src = tile[r * tw * nbytes : (r * tw + cols) * nbytes]
-                dst = (row * width + tc * tw) * nbytes
-                raw[dst : dst + len(src)] = src
-    elif STRIP_OFFSETS in t:
-        rps = t.get(ROWS_PER_STRIP, [height])[0]
-        pos = 0
-        for i, (off, n) in enumerate(zip(t[STRIP_OFFSETS], t[STRIP_BYTES], strict=False)):
-            rows = min(rps, height - i * rps)
-            strip = _decode(data[off : off + n], compression)
-            strip = _unpredict(bytearray(strip), predictor, width, rows, nbytes, bo)
-            need = rows * width * nbytes
-            raw[pos : pos + need] = strip[:need]
-            pos += need
-    else:
-        raise GeoTiffError("no image data (neither strips nor tiles)")
+                strip = _decode(data[off : off + n], self.compression)
+                strip = _unpredict(bytearray(strip), self.predictor, width, rows, nb, self.bo)
+                need = rows * width * nb
+                if len(strip) < need:
+                    raise GeoTiffError("the file ends early (a strip is shorter than its rows)")
+                yield i * rps, self._values(strip[:need])
 
-    values = array(typecode, bytes(raw))
-    if (bo == "<") != (struct.pack("=H", 1) == b"\x01\x00"):
-        values.byteswap()
-    nodata = _float(t.get(GDAL_NODATA))
-    if nodata is not None and typecode == "f" and math.isfinite(nodata) and abs(nodata) < 3.5e38:
-        # GDAL writes the float64 text of the value; float32 pixels hold it rounded.
-        nodata = struct.unpack("f", struct.pack("f", nodata))[0]
-    grid_values = array("f", (math.nan if _empty(v, nodata) else float(v) for v in values))
 
-    x0, dx, y0, dy = _georeference(t)
-    epsg, crs_name = _crs(t)
-    if t.get(GEOKEYS) and _geokey(t, 1025) == 2:  # PixelIsPoint: tiepoint at a cell centre
-        x0 -= dx / 2
-        y0 -= dy / 2
-    meta = {"compression": compression, "sample": f"{typecode}{bits}", "nodata": nodata}
-    if GDAL_METADATA in t:
-        meta["gdal"] = dict(
-            re.findall(r'<Item name="([^"]+)"[^>]*>([^<]*)</Item>', t[GDAL_METADATA])
-        )
-    return Grid(width, height, grid_values, x0, dx, y0, dy, epsg, crs_name, meta)
+def read_geotiff(data: bytes) -> Grid:
+    """The whole grid in memory (small files; large ones: GridReader.blocks())."""
+    reader = GridReader(data)
+    values = array("f")
+    for _, block in reader.blocks():
+        values.extend(block)
+    return replace(reader.grid, values=values)
 
 
 @dataclass
@@ -283,7 +339,7 @@ class Image:
         return to_latlon(self.epsg, x, y)
 
 
-def image_info(data: bytes) -> dict[str, Any]:
+def image_info(data: Any) -> dict[str, Any]:  # bytes, or an mmap of the file
     """Bands and photometric interpretation, to tell an image from a depth grid."""
     _, t = _tags(data)
     return {
