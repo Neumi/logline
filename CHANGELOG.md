@@ -8,6 +8,8 @@ All notable changes. Versions follow [semantic versioning](https://semver.org); 
 - Settings → Data sources: the port of a serial source (and of an Open Echo sonar) can
   be picked from a list of the computer's serial ports, with their descriptions and,
   on Linux, their stable `/dev/serial/by-id` names. Typing a port still works.
+- Browser demo: the Web Serial source's port has the same list: the ports this browser
+  may use, and "Allow another port…", which opens the browser's port chooser.
 
 ## [0.1.0] – 2026-12-09
 
